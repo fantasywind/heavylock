@@ -1,0 +1,9 @@
+.build/
+app/.build/
+app/.swiftpm/
+dist/
+shots/
+*.p12
+*.p8
+*.pem
+.DS_Store
