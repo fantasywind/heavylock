@@ -196,7 +196,7 @@ hook() {
       printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$(json_escape "$reason")"
       ;;
     nudge)
-      reason="That command was heavy but ran outside the gate. Next time run heavy commands as: heavy <command>. Do not wrap dev servers, watchers or single-threaded scripts."
+      reason="That command was heavy but ran outside the gate. Next time run heavy commands as: heavy <command>. Do not wrap dev servers, watchers or quick commands."
       printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$(json_escape "$reason")"
       ;;
   esac

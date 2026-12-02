@@ -23,12 +23,12 @@ For compound commands wrap the whole thing in a shell:
 heavy bash -c 'cd apps/web && pnpm build'
 ```
 
-Wrap: typecheck, lint, unit / integration / e2e tests, builds, package installs, and anything else that keeps several cores busy for more than a few seconds.
+Wrap: typecheck, lint, unit / integration / e2e tests, builds, package installs, anything else that keeps several cores busy for more than a few seconds, and long-running scripts that keep one core busy for minutes (a data build, a long single-threaded test suite).
 
 ## Don't wrap
 
 - Dev servers, watchers, `storybook`, `--watch`: they would hold a slot indefinitely.
-- Single-threaded scripts and quick commands (`git`, `ls`, `cat`, a one-off `python3 script.py`): they don't need a slot and would only wait.
+- Quick commands (`git`, `ls`, `cat`, a script that finishes in seconds) and scripts that mostly wait on the network or disk: they don't need a slot and would only wait.
 - Commands already inside `heavy` (nesting is detected and runs immediately, so double-wrapping is harmless but pointless).
 
 ## When it waits
