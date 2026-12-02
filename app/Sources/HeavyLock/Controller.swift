@@ -82,11 +82,11 @@ final class Controller: NSObject {
             let r: RowView
             if let pid, let t = s.wip.first(where: { $0.pid == pid }) {
                 r = RowView(.running(t), now: s.now)
-                r.onClick = { NSWorkspace.shared.open(URL(fileURLWithPath: t.cwd)) }
+                r.onClick = { revealInFinder(t.cwd) }
                 r.hovered = hoveredKey == t.key
             } else if let pid, let w = s.queue.first(where: { $0.pid == pid }) {
                 r = RowView(.waiting(w), now: s.now)
-                r.onClick = { NSWorkspace.shared.open(URL(fileURLWithPath: w.cwd)) }
+                r.onClick = { revealInFinder(w.cwd) }
             } else {
                 r = RowView(.empty(blocked: emptyIndex >= ready), now: s.now)
                 emptyIndex += 1
@@ -185,3 +185,9 @@ final class Controller: NSObject {
     }
 }
 
+/// Show a job's folder in Finder without opening it: the path comes from the log and may be a package or app.
+func revealInFinder(_ path: String) {
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return }
+    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path, isDirectory: true)])
+}
