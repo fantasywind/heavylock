@@ -350,7 +350,9 @@ final class DetailView: FlippedView {
     init(_ task: Task, now: Double) {
         self.task = task
         self.now = now
-        super.init(frame: NSRect(x: 0, y: 0, width: Style.detailWidth, height: 14 + 18 + 24 + 2 * (26 + 104 + 14) + 1 + 10 + 30 + 10))
+        let chartBlock: CGFloat = 26 + 104 + 14
+        let height: CGFloat = 14 + 18 + 24 + 2 * chartBlock + 1 + 10 + 30 + 10
+        super.init(frame: NSRect(x: 0, y: 0, width: Style.detailWidth, height: height))
     }
     required init?(coder: NSCoder) { fatalError() }
 

@@ -208,8 +208,9 @@ final class Sampler {
         let states = Int(CPU_STATE_MAX)
         var busy = 0.0
         for c in 0..<Int(count) {
-            let d = (0..<states).map { ticks[c * states + $0] &- prevHost[c * states + $0] }
-            let total = d.reduce(0, +)
+            let base = c * states
+            let d: [UInt64] = (0..<states).map { (i: Int) -> UInt64 in ticks[base + i] &- prevHost[base + i] }
+            let total: UInt64 = d.reduce(0, +)
             if total > 0 { busy += Double(total - d[Int(CPU_STATE_IDLE)]) / Double(total) }
         }
         return busy

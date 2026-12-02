@@ -7,12 +7,19 @@ enum Demo {
         func wave(_ t: Double, _ base: Double, _ amp: Double, _ period: Double, _ phase: Double = 0) -> Double {
             base + amp * sin((t + phase) / period * 2 * .pi) + amp * 0.35 * sin((t + phase) / (period / 3.7) * 2 * .pi)
         }
-        let machine: [[Double]] = stride(from: now - 1800, through: now, by: 6).map { t in
-            [t, max(0.5, wave(t, 8.5, 3, 600)), max(30, wave(t, 58, 4, 900, 120)), max(0, (wave(t, 0.4, 1.6, 420, 60)).rounded())]
+        let machine: [[Double]] = stride(from: now - 1800, through: now, by: 6).map { (t: Double) -> [Double] in
+            let cpu: Double = max(0.5, wave(t, 8.5, 3, 600))
+            let mem: Double = max(30, wave(t, 58, 4, 900, 120))
+            let queued: Double = max(0, wave(t, 0.4, 1.6, 420, 60).rounded())
+            return [t, cpu, mem, queued]
         }
         func task(_ pid: Int, _ project: String, _ cmd: String, age: Double, cpu: Double, rss: Double) -> Task {
-            let samples: [[Double]] = stride(from: now - age, through: now, by: 5).map { t in
-                [t, max(0, wave(t, cpu, cpu * 0.25, 90, Double(pid))), max(60 * 1024, wave(t, rss, rss * 0.08, 240, Double(pid)) * min(1, (t - now + age + 30) / 120))]
+            let phase = Double(pid)
+            let samples: [[Double]] = stride(from: now - age, through: now, by: 5).map { (t: Double) -> [Double] in
+                let c: Double = max(0, wave(t, cpu, cpu * 0.25, 90, phase))
+                let ramp: Double = min(1, (t - now + age + 30) / 120)
+                let r: Double = max(60 * 1024, wave(t, rss, rss * 0.08, 240, phase) * ramp)
+                return [t, c, r]
             }
             return Task(key: "\(pid)-\(Int(now - age))", pid: pid, project: project, cmd: cmd, cwd: "/tmp/\(project)", since: now - age,
                         cpu: samples.last?[1] ?? cpu, rss: samples.last?[2] ?? rss, samples: samples)
