@@ -1,0 +1,187 @@
+// Status item, panel lifecycle and hover handling.
+// SPDX-License-Identifier: MIT
+import AppKit
+
+final class Controller: NSObject {
+    let statusItem = NSStatusBar.system.statusItem(withLength: 40)
+    let panel = PanelWindow(width: Style.panelWidth)
+    let detail = PanelWindow(width: Style.detailWidth)
+    var snap: Snapshot?
+    var hoveredKey: String?
+    var monitors: [Any] = []
+    let queue = DispatchQueue(label: "heavylock.data")
+    let sampler = Sampler()
+    var onSettings: (() -> Void)?
+    /// While the panel is open every row keeps its place: jobs are keyed by pid (a queued and a running
+    /// heavy share the same pid), usage rows by project name
+    var taskSlots: [Int?] = []
+    var usageSlots: [String?] = []
+    var iconState: [Int] = []
+
+    func start() {
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(toggle)
+        statusItem.button?.image = gridIcon(running: 0, waiting: 0, ready: 8, cap: 8, tint: nil)
+        statusItem.button?.imagePosition = .imageOnly
+        refresh()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func refresh() {
+        queue.async {
+            let s = self.sampler.tick()
+            DispatchQueue.main.async { self.apply(s) }
+        }
+    }
+
+    func apply(_ s: Snapshot) {
+        snap = s
+        let run = min(s.wip.count, s.cap)
+        let wait = min(s.queue.count, s.cap - run)
+        let free = s.cap - run - wait
+        let tint: NSColor? = s.oldest_wait > 600 ? .systemRed : (s.warn && s.oldest_wait > 60 ? .systemOrange : nil)
+        let ready = min(free, readySlots(s))
+        let state = [run, wait, ready, s.cap, tint == nil ? 0 : (tint == .systemRed ? 2 : 1)]
+        if state != iconState {
+            iconState = state
+            statusItem.button?.image = gridIcon(running: run, waiting: wait, ready: ready, cap: s.cap, tint: tint)
+        }
+        if panel.isVisible { rebuild() }
+    }
+
+    var blocked: Bool { ["busy", "queued", "late"].contains(snap?.level ?? "") }
+
+    /// How many more jobs would start right now: 0 when held back, otherwise the free cores divided by the
+    /// per-job warm-up reservation the gate uses (at least 1)
+    func readySlots(_ s: Snapshot) -> Int {
+        if ["busy", "queued", "late"].contains(s.level) { return 0 }
+        return max(1, Int((Double(s.limit) - s.busy - s.warm_cores) / max(s.warm_per_job, 1)))
+    }
+
+    /// Keep surviving keys in place, free the slots of vanished ones, put new keys in the first free slot
+    func assign<K: Equatable>(_ old: [K?], _ current: [K], count: Int) -> [K?] {
+        var slots: [K?] = old.count == count ? old.map { k in k.flatMap { current.contains($0) ? $0 : nil } } : Array(repeating: nil, count: count)
+        for k in current where !slots.contains(where: { $0 == k }) {
+            guard let i = slots.firstIndex(where: { $0 == nil }) else { break }
+            slots[i] = k
+        }
+        return slots
+    }
+
+    func content(_ s: Snapshot) -> FlippedView {
+        var views: [NSView] = [SummaryView(s)]
+        views.append(HeaderView(LF("Running %d    Queued %d", s.wip.count, s.queue.count)))
+        // the job area always has `cap` rows: running first, then queued; overflow is only counted in the header
+        taskSlots = assign(taskSlots, s.wip.map(\.pid) + s.queue.map(\.pid), count: s.cap)
+        let free = taskSlots.filter { $0 == nil }.count
+        let ready = min(free, readySlots(s))
+        var emptyIndex = 0
+        for pid in taskSlots {
+            let r: RowView
+            if let pid, let t = s.wip.first(where: { $0.pid == pid }) {
+                r = RowView(.running(t), now: s.now)
+                r.onClick = { NSWorkspace.shared.open(URL(fileURLWithPath: t.cwd)) }
+                r.hovered = hoveredKey == t.key
+            } else if let pid, let w = s.queue.first(where: { $0.pid == pid }) {
+                r = RowView(.waiting(w), now: s.now)
+                r.onClick = { NSWorkspace.shared.open(URL(fileURLWithPath: w.cwd)) }
+            } else {
+                r = RowView(.empty(blocked: emptyIndex >= ready), now: s.now)
+                emptyIndex += 1
+            }
+            r.onHover = { [weak self] row, inside in self?.hover(row, inside) }
+            views.append(r)
+        }
+        usageSlots = assign(usageSlots, s.usage.map(\.project), count: UsageView.rows)
+        views.append(UsageView(usageSlots.map { name in name.flatMap { n in s.usage.first { $0.project == n } } }))
+        let footer = FooterView()
+        footer.onOpenLogs = { [weak self] in NSWorkspace.shared.open(URL(fileURLWithPath: self?.sampler.state ?? home)) }
+        footer.onSettings = { [weak self] in self?.close(); self?.onSettings?() }
+        footer.onQuit = { NSApp.terminate(nil) }
+        views.append(footer)
+        return stack(views, width: Style.panelWidth)
+    }
+
+    func rebuild() {
+        guard let s = snap, let fx = panel.contentView else { return }
+        fx.subviews.forEach { $0.removeFromSuperview() }
+        let body = content(s)
+        fx.addSubview(body)
+        let top = panel.frame.maxY
+        var frame = panel.frame
+        frame.size.height = body.frame.height
+        frame.origin.y = top - frame.height
+        panel.setFrame(frame, display: true)
+        body.frame.origin = .zero
+        if let key = hoveredKey {
+            if let t = s.wip.first(where: { $0.key == key }) { showDetail(t, anchorTop: detail.frame.maxY) }
+            else { detail.orderOut(nil); hoveredKey = nil }
+        }
+    }
+
+    @objc func toggle() {
+        if panel.isVisible { close(); return }
+        guard let s = snap, let button = statusItem.button, let win = button.window else { refresh(); return }
+        taskSlots = []
+        usageSlots = []
+        let body = content(s)
+        panel.contentView?.subviews.forEach { $0.removeFromSuperview() }
+        panel.contentView?.addSubview(body)
+        let anchor = win.frame
+        let screen = win.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        var x = anchor.maxX - Style.panelWidth
+        x = min(max(x, screen.minX + 6), screen.maxX - Style.panelWidth - 6)
+        panel.setFrame(NSRect(x: x, y: anchor.minY - body.frame.height - 4, width: Style.panelWidth, height: body.frame.height), display: true)
+        body.frame.origin = .zero
+        panel.orderFrontRegardless()
+        monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.close() } as Any)
+        monitors.append(NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] e in
+            if e.keyCode == 53 { self?.close(); return nil }
+            return e
+        } as Any)
+    }
+
+    func close() {
+        panel.orderOut(nil)
+        detail.orderOut(nil)
+        hoveredKey = nil
+        monitors.forEach { NSEvent.removeMonitor($0) }
+        monitors.removeAll()
+    }
+
+    func hover(_ row: RowView, _ inside: Bool) {
+        guard case .running(let t) = row.kind else {
+            if inside { detail.orderOut(nil); hoveredKey = nil }
+            return
+        }
+        if inside {
+            hoveredKey = t.key
+            let rowTop = row.window?.convertToScreen(row.convert(row.bounds, to: nil)).maxY ?? panel.frame.maxY
+            showDetail(t, anchorTop: rowTop + 8)
+        } else if hoveredKey == t.key {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, self.hoveredKey == t.key else { return }
+                let mouse = NSEvent.mouseLocation
+                if !self.panel.frame.contains(mouse) { self.detail.orderOut(nil); self.hoveredKey = nil }
+            }
+        }
+    }
+
+    /// The detail panel opens on the left of the main panel (right only when there is no room), aligned with the hovered row
+    func showDetail(_ t: Task, anchorTop: CGFloat) {
+        guard let s = snap else { return }
+        let v = DetailView(t, now: s.now)
+        detail.contentView?.subviews.forEach { $0.removeFromSuperview() }
+        detail.contentView?.addSubview(v)
+        let screen = panel.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        var x = panel.frame.minX - Style.detailWidth - 6
+        if x < screen.minX + 6 { x = panel.frame.maxX + 6 }
+        var top = min(anchorTop, panel.frame.maxY)
+        top = max(top, screen.minY + v.frame.height + 6)
+        detail.setFrame(NSRect(x: x, y: top - v.frame.height, width: Style.detailWidth, height: v.frame.height), display: true)
+        detail.orderFrontRegardless()
+    }
+}
+

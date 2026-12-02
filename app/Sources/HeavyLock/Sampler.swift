@@ -1,0 +1,540 @@
+// Sampler: reads gate state and per-job CPU / memory once a second with system APIs, and writes
+// 5-second aggregates to SQLite (<state>/stats.db):
+//   tasks    one row per admitted job, kept 90 days
+//   samples  per-job 5 s average CPU and max memory, kept 3 days
+//   machine  machine CPU / free memory / running / queued every 5 s, kept 7 days
+//   events   start / end / hook events imported incrementally from heavy.log, kept 90 days
+// Cleanup runs hourly, incremental vacuum daily.
+// SPDX-License-Identifier: MIT
+import Darwin
+import Foundation
+import SQLite3
+
+// MARK: - SQLite
+
+final class DB {
+    private var h: OpaquePointer?
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    init?(_ path: String) {
+        let fresh = !FileManager.default.fileExists(atPath: path)
+        guard sqlite3_open_v2(path, &h, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else { return nil }
+        sqlite3_busy_timeout(h, 3000)
+        if fresh { exec("PRAGMA auto_vacuum=INCREMENTAL") }
+        exec("PRAGMA journal_mode=WAL")
+        exec("PRAGMA synchronous=NORMAL")
+    }
+    deinit { sqlite3_close(h) }
+
+    func exec(_ sql: String) { sqlite3_exec(h, sql, nil, nil, nil) }
+
+    private func prepare(_ sql: String, _ args: [Any?]) -> OpaquePointer? {
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(h, sql, -1, &st, nil) == SQLITE_OK else { return nil }
+        for (i, a) in args.enumerated() {
+            let idx = Int32(i + 1)
+            switch a {
+            case let v as Double: sqlite3_bind_double(st, idx, v)
+            case let v as Int: sqlite3_bind_int64(st, idx, Int64(v))
+            case let v as String: sqlite3_bind_text(st, idx, v, -1, DB.transient)
+            default: sqlite3_bind_null(st, idx)
+            }
+        }
+        return st
+    }
+
+    func run(_ sql: String, _ args: [Any?] = []) {
+        guard let st = prepare(sql, args) else { return }
+        sqlite3_step(st)
+        sqlite3_finalize(st)
+    }
+
+    /// numeric columns as Double, text as String, NULL as nil
+    func rows(_ sql: String, _ args: [Any?] = []) -> [[Any?]] {
+        guard let st = prepare(sql, args) else { return [] }
+        defer { sqlite3_finalize(st) }
+        var out: [[Any?]] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            out.append((0..<sqlite3_column_count(st)).map { c -> Any? in
+                switch sqlite3_column_type(st, c) {
+                case SQLITE_INTEGER, SQLITE_FLOAT: return sqlite3_column_double(st, c)
+                case SQLITE_TEXT: return String(cString: sqlite3_column_text(st, c))
+                default: return nil
+                }
+            })
+        }
+        return out
+    }
+
+    func meta(_ k: String) -> String? { rows("SELECT v FROM meta WHERE k=?", [k]).first?.first as? String }
+    func setMeta(_ k: String, _ v: String) {
+        run("INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [k, v])
+    }
+}
+
+// MARK: - Helpers
+
+func regexGroups(_ pattern: String, _ s: String, options: NSRegularExpression.Options = []) -> [String?]? {
+    guard let re = try? NSRegularExpression(pattern: pattern, options: options),
+          let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
+    return (0..<m.numberOfRanges).map { i in Range(m.range(at: i), in: s).map { String(s[$0]) } }
+}
+
+func sysctlInt(_ name: String) -> Int? {
+    var v: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    return sysctlbyname(name, &v, &size, nil, 0) == 0 ? Int(v) : nil
+}
+
+func median(_ xs: [Double]) -> Double? {
+    guard !xs.isEmpty else { return nil }
+    let s = xs.sorted()
+    return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
+}
+
+func downsample(_ points: [[Double]], _ n: Int = 300) -> [[Double]] {
+    guard points.count > n, let t0 = points.first?[0], let t1 = points.last?[0] else { return points }
+    let span = max(t1 - t0, 1)
+    var buckets: [Int: [Double]] = [:]
+    for p in points {
+        let i = min(n - 1, Int((p[0] - t0) / span * Double(n)))
+        if let b = buckets[i], b[1] >= p[1] { continue }
+        buckets[i] = p
+    }
+    return buckets.keys.sorted().map { buckets[$0]! }
+}
+
+// MARK: - Sampling
+
+struct ProcRow { let ppid: Int32; let start: UInt64; let cpuNs: Double; let rss: Double }
+
+struct Entry {
+    let pid: Int
+    let since: Double
+    let cwd: String
+    let cmd: String
+    let cpu: Double   // CPU % of the whole process tree
+    let rss: Double   // resident memory of the process tree, KB
+    var key: String { "\(pid)-\(Int(since))" }
+}
+
+final class Sampler {
+    private(set) var cfg = HeavyConfig.load()
+    private var cfgMtime: Double = 0
+    var state: String { cfg.state }
+    var holdDir: String { state + "/holders" }
+    var queueDir: String { state + "/queue" }
+    var logPath: String { state + "/heavy.log" }
+    let db: DB?
+    var ncpu: Int { cfg.ncpu }
+
+    private let nsPerTick: Double = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return Double(tb.numer) / Double(tb.denom)
+    }()
+    private var prevCpu: [Int32: (start: UInt64, ns: Double)] = [:]
+    private var prevWall: Double = 0
+    private var prevHost: [UInt64] = []
+    private var busyEMA: Double?
+    private var cwdCache: [Int32: String] = [:]
+    private var argsCache: [Int32: String] = [:]
+
+    // per-second data, in memory
+    private var machineRing: [[Double]] = []          // ts, busy, free, queue; last 30 minutes
+    private var taskRing: [String: [[Double]]] = [:]  // ts, cpu, rss; last hour
+    // 5-second aggregates
+    private var acc: [String: (entry: Entry, sumCpu: Double, n: Int, maxRss: Double)] = [:]
+    private var machineAcc: (sum: Double, n: Int) = (0, 0)
+    private var lastPersist: Double = 0
+    // derived from the database, refreshed every 5 s
+    private var cachedStats = Stats(starts: 0, fails: 0, wait_median: nil, wait_max: nil)
+    private var cachedUsage: [Usage] = []
+    private var machineHistory: [[Double]] = []
+    private var taskHistory: [String: [[Double]]] = [:]
+
+    init() {
+        let st = HeavyConfig.load().state
+        try? FileManager.default.createDirectory(atPath: st, withIntermediateDirectories: true)
+        db = DB(st + "/stats.db")
+        db?.exec("""
+        CREATE TABLE IF NOT EXISTS tasks (
+          key TEXT PRIMARY KEY, pid INTEGER, started REAL, ended REAL, cwd TEXT, project TEXT, cmd TEXT,
+          samples INTEGER DEFAULT 0, peak_cpu REAL DEFAULT 0, sum_cpu REAL DEFAULT 0, peak_rss INTEGER DEFAULT 0,
+          last_ts REAL);
+        CREATE INDEX IF NOT EXISTS tasks_ended ON tasks(ended);
+        CREATE TABLE IF NOT EXISTS samples (key TEXT, ts REAL, cpu REAL, rss INTEGER);
+        CREATE INDEX IF NOT EXISTS samples_key_ts ON samples(key, ts);
+        CREATE INDEX IF NOT EXISTS samples_ts ON samples(ts);
+        CREATE TABLE IF NOT EXISTS machine (ts REAL PRIMARY KEY, busy REAL, free INTEGER, holders INTEGER, queue INTEGER);
+        CREATE TABLE IF NOT EXISTS events (ts REAL, kind TEXT, pid INTEGER, wait INTEGER, run INTEGER, rc INTEGER, cwd TEXT, cmd TEXT);
+        CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+        CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+        """)
+        if db?.meta("schema") == nil { db?.setMeta("schema", "1") }
+    }
+
+    // MARK: System reads
+
+    /// All processes of the current user (others' are not readable; machine CPU comes from host ticks instead)
+    private func processes() -> [Int32: ProcRow] {
+        let n = proc_listallpids(nil, 0)
+        guard n > 0 else { return [:] }
+        var pids = [Int32](repeating: 0, count: Int(n) + 64)
+        let got = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        var out: [Int32: ProcRow] = [:]
+        let size = Int32(MemoryLayout<proc_taskallinfo>.size)
+        var info = proc_taskallinfo()
+        for pid in pids.prefix(Int(max(got, 0))) where pid > 0 {
+            guard proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size else { continue }
+            out[pid] = ProcRow(ppid: Int32(info.pbsd.pbi_ppid), start: info.pbsd.pbi_start_tvsec,
+                               cpuNs: Double(info.ptinfo.pti_total_user + info.ptinfo.pti_total_system) * nsPerTick,
+                               rss: Double(info.ptinfo.pti_resident_size) / 1024)
+        }
+        return out
+    }
+
+    /// Busy cores across the machine (sum of non-idle tick ratios per core)
+    private func hostBusy() -> Double? {
+        var count: natural_t = 0
+        var info: processor_info_array_t?
+        var infoCount: mach_msg_type_number_t = 0
+        guard host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &count, &info, &infoCount) == KERN_SUCCESS,
+              let info else { return nil }
+        defer { vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), vm_size_t(Int(infoCount) * MemoryLayout<integer_t>.stride)) }
+        let ticks = (0..<Int(infoCount)).map { UInt64(UInt32(bitPattern: info[$0])) }
+        defer { prevHost = ticks }
+        guard prevHost.count == ticks.count else { return nil }
+        let states = Int(CPU_STATE_MAX)
+        var busy = 0.0
+        for c in 0..<Int(count) {
+            let d = (0..<states).map { ticks[c * states + $0] &- prevHost[c * states + $0] }
+            let total = d.reduce(0, +)
+            if total > 0 { busy += Double(total - d[Int(CPU_STATE_IDLE)]) / Double(total) }
+        }
+        return busy
+    }
+
+    private func cwd(_ pid: Int32) -> String {
+        if let c = cwdCache[pid] { return c }
+        var vpi = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vpi, size) == size else { return "" }
+        let path = withUnsafeBytes(of: &vpi.pvi_cdir.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        cwdCache[pid] = path
+        return path
+    }
+
+    private func args(_ pid: Int32) -> String {
+        if let a = argsCache[pid] { return a }
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 256 * 1024
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size > 4 else { return "" }
+        let argc = buf.withUnsafeBytes { $0.load(as: Int32.self) }
+        var i = 4
+        while i < size && buf[i] != 0 { i += 1 }
+        while i < size && buf[i] == 0 { i += 1 }
+        var parts: [String] = []
+        while parts.count < argc && i < size {
+            let s = i
+            while i < size && buf[i] != 0 { i += 1 }
+            parts.append(String(decoding: buf[s..<i], as: UTF8.self))
+            i += 1
+        }
+        let joined = parts.joined(separator: " ")
+        argsCache[pid] = joined
+        return joined
+    }
+
+    /// Reload the config file when it changes.
+    func reloadConfig() {
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: HeavyConfig.path)[.modificationDate] as? Date)??.timeIntervalSince1970 ?? 0
+        if mtime != cfgMtime { cfgMtime = mtime; cfg = HeavyConfig.load() }
+    }
+
+    private var projectCache: [String: String] = [:]
+
+    /// Claude Code background jobs run in ~/.claude/jobs/<id>; their state.json carries a readable name.
+    private func jobName(_ id: String) -> String? {
+        guard let data = FileManager.default.contents(atPath: home + "/.claude/jobs/\(id)/state.json"),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let name = obj["name"] as? String, !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// Project label for a working directory: the git repository name (plus worktree), a Claude Code job name,
+    /// or the folder name.
+    func projectOf(_ cwd: String) -> String {
+        if let cached = projectCache[cwd] { return cached }
+        let name = resolveProject(cwd)
+        projectCache[cwd] = name
+        return name
+    }
+
+    private func resolveProject(_ cwd: String) -> String {
+        if let g = regexGroups(#"/\.claude/jobs/([0-9a-f]+)"#, cwd), let id = g[1], let name = jobName(id) { return name }
+        let fm = FileManager.default
+        var dir = cwd
+        while dir.count > 1 {
+            let dotGit = dir + "/.git"
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: dotGit, isDirectory: &isDir) {
+                let repo = (dir as NSString).lastPathComponent
+                if isDir.boolValue { return repo }
+                // worktree: .git is a file "gitdir: <main>/.git/worktrees/<name>"
+                if let text = try? String(contentsOfFile: dotGit, encoding: .utf8),
+                   let g = regexGroups(#"gitdir:\s*(.+)/\.git/worktrees/([^/\s]+)"#, text), let main = g[1], let wt = g[2] {
+                    return "\((main as NSString).lastPathComponent) (\(wt.prefix(14)))"
+                }
+                return repo
+            }
+            dir = (dir as NSString).deletingLastPathComponent
+        }
+        let leaf = (cwd as NSString).lastPathComponent
+        return leaf.isEmpty ? cwd : leaf
+    }
+
+    // MARK: One sample
+
+    func tick() -> Snapshot {
+        let now = Date().timeIntervalSince1970
+        reloadConfig()
+        let procs = processes()
+        let dt = prevWall > 0 ? now - prevWall : 0
+        var cpuPct: [Int32: Double] = [:]
+        for (pid, p) in procs {
+            guard dt > 0 else { continue }
+            if let prev = prevCpu[pid], prev.start == p.start {
+                cpuPct[pid] = max(0, (p.cpuNs - prev.ns) / 1e9 / dt * 100)
+            } else {
+                // process new since the last sample: estimate from its lifetime average
+                cpuPct[pid] = p.cpuNs / 1e9 / max(now - Double(p.start), 1) * 100
+            }
+        }
+        prevCpu = procs.mapValues { ($0.start, $0.cpuNs) }
+        prevWall = now
+        if let b = hostBusy() { busyEMA = busyEMA.map { $0 * 0.6 + b * 0.4 } ?? b }
+        let busy = busyEMA ?? 0
+        let free = Double(sysctlInt("kern.memorystatus_level") ?? 100)
+        let pressure = sysctlInt("kern.memorystatus_vm_pressure_level") ?? 1
+
+        var children: [Int32: [Int32]] = [:]
+        for (pid, p) in procs { children[p.ppid, default: []].append(pid) }
+        func subtree(_ root: Int32) -> (Double, Double) {
+            var stack = [root], cpu = 0.0, rss = 0.0
+            while let pid = stack.popLast() {
+                if let p = procs[pid] { cpu += cpuPct[pid] ?? 0; rss += p.rss }
+                stack += children[pid] ?? []
+            }
+            return (cpu, rss)
+        }
+
+        let fm = FileManager.default
+        let wip: [Entry] = ((try? fm.contentsOfDirectory(atPath: holdDir)) ?? []).sorted().compactMap { name in
+            let dir = holdDir + "/" + name
+            guard let pidText = try? String(contentsOfFile: dir + "/pid", encoding: .utf8),
+                  let pid = Int32(pidText.trimmingCharacters(in: .whitespacesAndNewlines)), procs[pid] != nil else { return nil }
+            let line = (try? String(contentsOfFile: dir + "/cmd", encoding: .utf8)) ?? ""
+            let parts = line.components(separatedBy: " :: ")
+            let since = ((try? fm.attributesOfItem(atPath: dir)[.modificationDate]) as? Date)?.timeIntervalSince1970 ?? now
+            let (cpu, rss) = subtree(pid)
+            return Entry(pid: Int(pid), since: since, cwd: parts.first ?? "",
+                         cmd: parts.dropFirst().joined(separator: " :: ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces),
+                         cpu: cpu, rss: rss)
+        }.sorted { $0.since < $1.since }
+
+        let queue: [Entry] = ((try? fm.contentsOfDirectory(atPath: queueDir)) ?? []).sorted().compactMap { name in
+            let p = name.split(separator: "-")
+            guard p.count == 2, let ts = Double(p[0]), let pid = Int32(p[1]), procs[pid] != nil else { return nil }
+            let cmd = args(pid).replacingOccurrences(of: #"^.*?(/heavy|heavy\.sh)\s+(--\s+)?"#, with: "", options: .regularExpression)
+            return Entry(pid: Int(pid), since: ts, cwd: cwd(pid), cmd: cmd.replacingOccurrences(of: "\n", with: " "), cpu: 0, rss: 0)
+        }
+        let alive = Set(procs.keys)
+        cwdCache = cwdCache.filter { alive.contains($0.key) }
+        argsCache = argsCache.filter { alive.contains($0.key) }
+        if projectCache.count > 500 { projectCache = [:] }
+
+        // per-second data (the first sample has no CPU delta yet, so it is skipped)
+        guard dt > 0 else {
+            if let db { lastPersist = now; refreshCache(db, now, liveKeys: wip.map(\.key)) }
+            return snapshot(now, busy: busy, free: free, pressure: pressure, wip: wip, queue: queue)
+        }
+        machineRing.append([now, busy, free, Double(queue.count)])
+        machineRing.removeAll { $0[0] < now - 1800 }
+        let liveKeys = Set(wip.map(\.key))
+        for e in wip { taskRing[e.key, default: []].append([now, e.cpu, e.rss]) }
+        taskRing = taskRing.filter { liveKeys.contains($0.key) }.mapValues { r in r.filter { $0[0] >= now - 3600 } }
+        for e in wip {
+            let a = acc[e.key]
+            acc[e.key] = (e, (a?.sumCpu ?? 0) + e.cpu, (a?.n ?? 0) + 1, max(a?.maxRss ?? 0, e.rss))
+        }
+        machineAcc = (machineAcc.sum + busy, machineAcc.n + 1)
+        if now - lastPersist >= 5 {
+            persist(now, wip: wip, free: free, queueCount: queue.count)
+        }
+
+        return snapshot(now, busy: busy, free: free, pressure: pressure, wip: wip, queue: queue)
+    }
+
+    // MARK: 5-second persistence
+
+    private func persist(_ now: Double, wip: [Entry], free: Double, queueCount: Int) {
+        lastPersist = now
+        guard let db else { return }
+        db.exec("BEGIN")
+        let live = Set(wip.map(\.key))
+        for (key, a) in acc where live.contains(key) {
+            let e = a.entry, cpu = a.sumCpu / Double(max(a.n, 1))
+            db.run("INSERT INTO tasks(key, pid, started, cwd, project, cmd) VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING",
+                   [key, e.pid, e.since, e.cwd, projectOf(e.cwd), e.cmd])
+            db.run("INSERT INTO samples VALUES (?,?,?,?)", [key, now, cpu, Int(a.maxRss)])
+            db.run("UPDATE tasks SET samples=samples+1, sum_cpu=sum_cpu+?, peak_cpu=MAX(peak_cpu, ?), peak_rss=MAX(peak_rss, ?), last_ts=? WHERE key=?",
+                   [cpu, cpu, Int(a.maxRss), now, key])
+        }
+        acc = [:]
+        let marks = Array(repeating: "?", count: live.count).joined(separator: ",")
+        db.run("UPDATE tasks SET ended=COALESCE(last_ts, started) WHERE ended IS NULL" + (live.isEmpty ? "" : " AND key NOT IN (\(marks))"),
+               Array(live))
+        db.run("INSERT OR REPLACE INTO machine VALUES (?,?,?,?,?)",
+               [now, machineAcc.sum / Double(max(machineAcc.n, 1)), Int(free), wip.count, queueCount])
+        machineAcc = (0, 0)
+        importLog(db)
+        cleanup(db, now)
+        db.exec("COMMIT")
+        refreshCache(db, now, liveKeys: Array(live))
+    }
+
+    private lazy var logDate: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+
+    /// Incremental heavy.log import; restarts from the top when the file was rotated (new inode or shorter)
+    private func importLog(_ db: DB) {
+        let path = logPath
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = (attrs[.size] as? NSNumber)?.intValue, let inode = (attrs[.systemFileNumber] as? NSNumber)?.stringValue else { return }
+        var offset = Int(db.meta("log_offset") ?? "0") ?? 0
+        if db.meta("log_inode") != inode || size < offset { offset = 0 }
+        guard size > offset, let fh = FileHandle(forReadingAtPath: path) else { return }
+        defer { try? fh.close() }
+        try? fh.seek(toOffset: UInt64(offset))
+        guard let chunk = try? fh.readToEnd(), let lastNL = chunk.lastIndex(of: 0x0A) else { return }
+        let complete = chunk[chunk.startIndex...lastNL]
+        let text = String(decoding: complete, as: UTF8.self)
+        for line in text.split(separator: "\n") {
+            let l = String(line)
+            guard let g = regexGroups(#"^(\S+ \S+)\t(start|end|hook)\s+(.*)$"#, l),
+                  let tsText = g[1], let ts = logDate.date(from: tsText)?.timeIntervalSince1970,
+                  var kind = g[2], let rest = g[3] else { continue }
+            let pid = regexGroups(#"\bpid=(\d+)"#, rest).flatMap { $0[1] }.flatMap { Int($0) }
+            if kind == "hook", let action = regexGroups(#"\baction=(\w+)"#, rest)?[1] { kind = "hook:" + action }
+            func num(_ name: String) -> Int? { regexGroups(#"\b\#(name)=(\d+)"#, rest).flatMap { $0[1] }.flatMap { Int($0) } }
+            let cwd = regexGroups(#"\bcwd=(.*?) cmd="#, rest)?[1] ?? nil
+            let cmd = regexGroups(#"\bcmd=(.*)$"#, rest)?[1] ?? nil
+            db.run("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)", [ts, kind, pid, num("wait"), num("run"), num("rc"), cwd, cmd])
+        }
+        db.setMeta("log_offset", String(offset + complete.count))
+        db.setMeta("log_inode", inode)
+    }
+
+    private func cleanup(_ db: DB, _ now: Double) {
+        guard now - (Double(db.meta("last_cleanup") ?? "0") ?? 0) >= 3600 else { return }
+        db.run("DELETE FROM samples WHERE ts < ?", [now - 3 * 86400])
+        db.run("DELETE FROM machine WHERE ts < ?", [now - 7 * 86400])
+        db.run("DELETE FROM tasks WHERE ended IS NOT NULL AND ended < ?", [now - 90 * 86400])
+        db.run("DELETE FROM events WHERE ts < ?", [now - 90 * 86400])
+        db.setMeta("last_cleanup", String(now))
+        if now - (Double(db.meta("last_vacuum") ?? "0") ?? 0) > 86400 {
+            db.exec("COMMIT")
+            db.exec("PRAGMA incremental_vacuum")
+            db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+            db.exec("BEGIN")
+            db.setMeta("last_vacuum", String(now))
+        }
+    }
+
+    private func baseProject(_ name: String) -> String {
+        name.replacingOccurrences(of: #" \(.*\)$"#, with: "", options: .regularExpression)
+    }
+
+    private func refreshCache(_ db: DB, _ now: Double, liveKeys: [String]) {
+        let hour = now - 3600
+        let waits = db.rows("SELECT wait FROM events WHERE kind='start' AND ts>=? AND wait IS NOT NULL", [hour]).compactMap { $0[0] as? Double }
+        let fails = db.rows("SELECT rc FROM events WHERE kind='end' AND ts>=?", [hour]).filter { ($0[0] as? Double).map { $0 != 0 } ?? false }.count
+        cachedStats = Stats(starts: waits.count, fails: fails, wait_median: median(waits), wait_max: waits.max())
+
+        var usage: [String: Usage] = [:]
+        func merged(_ name: String, core: Double = 0, rss: Double = 0, run: Int = 0, wait: Double = 0, missed: Int = 0) {
+            let u = usage[name]
+            usage[name] = Usage(project: name, core_hours: (u?.core_hours ?? 0) + core, peak_rss: max(u?.peak_rss ?? 0, rss),
+                                runs: (u?.runs ?? 0) + run, wait_total: (u?.wait_total ?? 0) + wait, wait_max: max(u?.wait_max ?? 0, wait),
+                                missed: (u?.missed ?? 0) + missed)
+        }
+        let day = now - 86400
+        for r in db.rows("SELECT t.project, SUM(s.cpu) / 100.0 * 5, MAX(s.rss) FROM samples s JOIN tasks t ON t.key = s.key WHERE s.ts >= ? GROUP BY t.project", [day]) {
+            merged(baseProject(r[0] as? String ?? ""), core: (r[1] as? Double ?? 0) / 3600, rss: r[2] as? Double ?? 0)
+        }
+        for r in db.rows("SELECT cwd, wait FROM events WHERE kind='start' AND ts >= ?", [day]) {
+            merged(baseProject(projectOf(r[0] as? String ?? "")), run: 1, wait: r[1] as? Double ?? 0)
+        }
+        // heavy commands an agent ran outside the gate (nudged or refused by the Claude Code hooks)
+        for r in db.rows("SELECT cwd FROM events WHERE kind IN ('hook:nudge', 'hook:deny') AND ts >= ?", [day]) {
+            merged(baseProject(projectOf(r[0] as? String ?? "")), missed: 1)
+        }
+        cachedUsage = Array(usage.values.sorted { ($0.core_hours, $0.runs) > ($1.core_hours, $1.runs) }.prefix(6))
+
+        machineHistory = db.rows("SELECT ts, busy, free, queue FROM machine WHERE ts >= ? ORDER BY ts", [now - 1800]).map { $0.map { $0 as? Double ?? 0 } }
+        taskHistory = Dictionary(uniqueKeysWithValues: liveKeys.map { key in
+            (key, db.rows("SELECT ts, cpu, rss FROM samples WHERE key=? ORDER BY ts", [key]).map { $0.map { $0 as? Double ?? 0 } })
+        })
+    }
+
+    /// Database history (5 s) followed by the in-memory per-second data
+    private func joined(_ history: [[Double]], _ ring: [[Double]]) -> [[Double]] {
+        guard let first = ring.first?[0] else { return history }
+        return history.filter { $0[0] < first } + ring
+    }
+
+    // MARK: Snapshot
+
+    private func snapshot(_ now: Double, busy: Double, free: Double, pressure: Int,
+                          wip: [Entry], queue: [Entry]) -> Snapshot {
+        let limit = cfg.limit, cap = cfg.max, minFree = cfg.minFreePct
+        // same rule as the gate: each job admitted less than WARM_SECS ago reserves WARM_CORES
+        let warm = Double(wip.filter { now - $0.since < Double(cfg.warmSecs) }.count * cfg.warmCores)
+        let reasons = [
+            (wip.count >= cap, L("At the concurrency limit")),
+            (busy + warm > Double(limit), warm > 0 && busy <= Double(limit) ? L("Waiting for new jobs to ramp up") : L("CPU busy")),
+            (free < Double(minFree), L("Low memory")),
+            (pressure > 1, L("Memory pressure")),
+        ].filter(\.0).map(\.1)
+        let joinedReasons = reasons.joined(separator: L(", "))
+        let oldest = queue.map { now - $0.since }.max() ?? 0
+        let (level, title, detail): (String, String, String)
+        if !queue.isEmpty {
+            if !reasons.isEmpty {
+                (level, title, detail) = oldest > 600 ? ("late", L("Waiting too long"), joinedReasons) : ("queued", L("Queued"), joinedReasons)
+            } else {
+                (level, title, detail) = ("pending", L("Starting next"), L("within a second"))
+            }
+        } else if !reasons.isEmpty {
+            (level, title, detail) = ("busy", L("New jobs will queue"), joinedReasons)
+        } else {
+            (level, title, detail) = ("ok", L("Ready"), LF("%.1f cores free", max(Double(limit) - busy - warm, 0)))
+        }
+        let tasks = wip.map { e in
+            Task(key: e.key, pid: e.pid, project: projectOf(e.cwd), cmd: e.cmd, cwd: e.cwd, since: e.since, cpu: e.cpu, rss: e.rss,
+                 samples: downsample(joined(taskHistory[e.key] ?? [], taskRing[e.key] ?? [])))
+        }
+        return Snapshot(now: now, ncpu: ncpu, busy: busy, free: free, limit: limit, cap: cap, min_free: minFree,
+                        level: level, title: title, detail: detail, warn: !reasons.isEmpty && !queue.isEmpty, oldest_wait: oldest,
+                        warm_cores: warm, warm_secs: Double(cfg.warmSecs), warm_per_job: Double(cfg.warmCores),
+                        machine: downsample(joined(machineHistory, machineRing)), stats: cachedStats, wip: tasks,
+                        queue: queue.map { Waiting(pid: $0.pid, project: projectOf($0.cwd), cmd: $0.cmd, cwd: $0.cwd, since: $0.since) },
+                        usage: cachedUsage)
+    }
+}

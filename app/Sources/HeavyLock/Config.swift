@@ -1,0 +1,89 @@
+// Shared configuration, read from the same file as bin/heavy (~/.config/heavylock/config).
+// SPDX-License-Identifier: MIT
+import Foundation
+
+func L(_ key: String) -> String { NSLocalizedString(key, comment: "") }
+func LF(_ key: String, _ args: CVarArg...) -> String { String(format: L(key), arguments: args) }
+
+let home = FileManager.default.homeDirectoryForCurrentUser.path
+
+func expandTilde(_ p: String) -> String { p.hasPrefix("~") ? home + p.dropFirst() : p }
+
+struct HeavyConfig {
+    static var path: String {
+        ProcessInfo.processInfo.environment["HEAVY_CONFIG"] ?? home + "/.config/heavylock/config"
+    }
+
+    let values: [String: String]
+    let ncpu: Int
+
+    static func load() -> HeavyConfig {
+        let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        var values: [String: String] = [:]
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let key = line[..<eq].trimmingCharacters(in: .whitespaces)
+            var value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            if value.hasPrefix("\""), value.hasSuffix("\""), value.count >= 2 { value = String(value.dropFirst().dropLast()) }
+            guard !key.isEmpty, key.allSatisfy({ $0.isUppercase || $0 == "_" }) else { continue }
+            values[key] = expandTilde(value)
+        }
+        return HeavyConfig(values: values, ncpu: sysctlInt("hw.ncpu") ?? 8)
+    }
+
+    func int(_ key: String, _ fallback: Int) -> Int { values[key].flatMap { Int($0) } ?? fallback }
+
+    // defaults mirror bin/heavy
+    var state: String { values["HOME"] ?? home + "/.local/state/heavylock" }
+    var min: Int { int("MIN", 1) }
+    var max: Int { int("MAX", Swift.max(2, Swift.min(8, ncpu / 2))) }
+    var reserveCores: Int { int("RESERVE_CORES", (ncpu + 4) / 5) }
+    var minFreePct: Int { int("MIN_FREE_PCT", 25) }
+    var warmSecs: Int { int("WARM_SECS", 10) }
+    var warmCores: Int { int("WARM_CORES", 2) }
+    var agentMode: AgentMode { AgentMode(rawValue: values["AGENT_MODE"] ?? "") ?? .guide }
+    var limit: Int { ncpu - reserveCores }
+
+    /// Set one key in the config file, keeping every other line (and comments) as it is.
+    static func set(_ key: String, _ value: String) throws {
+        let existing = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        var lines = existing.isEmpty ? [] : existing.components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
+        let pattern = try NSRegularExpression(pattern: "^\\s*\(key)\\s*=")
+        if let i = lines.firstIndex(where: { pattern.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }) {
+            lines[i] = "\(key)=\(value)"
+        } else {
+            lines.append("\(key)=\(value)")
+        }
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+}
+
+enum AgentMode: String, CaseIterable, Identifiable {
+    case off, guide, nudge, wrap, enforce
+    var id: String { rawValue }
+    var level: String {
+        switch self { case .off: return "L0"; case .guide: return "L1"; case .nudge: return "L2"; case .wrap: return "L3"; case .enforce: return "L4" }
+    }
+    var title: String {
+        switch self {
+        case .off: return L("Off")
+        case .guide: return L("Guide")
+        case .nudge: return L("Nudge")
+        case .wrap: return L("Auto-wrap")
+        case .enforce: return L("Enforce")
+        }
+    }
+    var summary: String {
+        switch self {
+        case .off: return L("mode.off")
+        case .guide: return L("mode.guide")
+        case .nudge: return L("mode.nudge")
+        case .wrap: return L("mode.wrap")
+        case .enforce: return L("mode.enforce")
+        }
+    }
+    var needsHooks: Bool { self == .nudge || self == .wrap || self == .enforce }
+}

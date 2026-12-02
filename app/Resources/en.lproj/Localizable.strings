@@ -1,0 +1,7 @@
+/* Long texts are keyed; short labels fall back to their English key. */
+"mode.off" = "Claude Code is not told about heavy. Run it yourself.";
+"mode.guide" = "Claude Code gets instructions (CLAUDE.md block or plugin skill) and decides when to wrap. No hooks run; it can forget.";
+"mode.nudge" = "After a heavy command runs outside the gate, Claude Code is reminded to wrap it next time. Never blocks a command or changes permissions.";
+"mode.wrap" = "Heavy commands are wrapped automatically. Only in bypass-permissions sessions, because rewriting a command skips its permission prompt; elsewhere it acts like Enforce.";
+"mode.enforce" = "Heavy commands run outside the gate are refused with the exact command to re-run. Nothing slips through; costs one extra round trip.";
+"setup.intro" = "HeavyLock queues heavy commands (builds, tests, typechecks, installs) so parallel sessions don't overload the machine. Choose how much Claude Code should be guided; you can change it any time.";
