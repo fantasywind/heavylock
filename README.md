@@ -109,8 +109,8 @@ Agents run the most heavy commands in parallel, and they are the ones who forget
 **Option A: the settings window** (works with every install method)
 
 1. Click HeavyLock in the menu bar → **Settings…**.
-2. Pick a level.
-3. Click **Add** next to "CLAUDE.md block". If the level needs the plugin, the window says so; click **Install** next to "Plugin".
+2. Pick a level. Below it, the window lists what that level needs, each marked *Required*, *Recommended*, *Optional* or *Not needed*.
+3. Click **Add** or **Install** as marked. A missing required piece gets a highlighted button. The last line tells you whether the level is ready.
 
 <p align="center"><img src="docs/images/settings.png" width="520" alt="Settings"></p>
 

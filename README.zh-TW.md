@@ -109,8 +109,8 @@ git clone https://github.com/fantasywind/heavylock && cd heavylock
 **方法 A：設定視窗**（任何安裝方式都適用）
 
 1. 點選單列的 HeavyLock →「設定…」。
-2. 選等級。
-3. 在「CLAUDE.md 區塊」按「加入」；等級需要 plugin 時，視窗會提示，按「Plugin」旁的「安裝」。
+2. 選等級。下方會列出這個等級需要的元件，並標示「必要／建議／可選／不需要」。
+3. 照標示按「加入」或「安裝」；缺少必要元件時按鈕會反白強調。最下面一行顯示是否已就緒。
 
 <p align="center"><img src="docs/images/settings.zh-Hant.png" width="520" alt="設定"></p>
 
