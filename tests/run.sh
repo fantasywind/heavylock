@@ -1,0 +1,155 @@
+#!/bin/bash
+# Self-contained tests for bin/heavy (no dependencies). Usage: tests/run.sh
+# Each test gets an isolated HEAVY_HOME and config; CPU load is pinned with HEAVY_TEST_BUSY.
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+HEAVY="$ROOT/bin/heavy"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}"/heavy-test.XXXXXX)"; TMP="$(cd "$TMP" && pwd)"
+pass=0 fail=0
+NCPU="$(sysctl -n hw.ncpu)"
+
+ok()   { pass=$((pass + 1)); printf '  ok    %s\n' "$1"; }
+bad()  { fail=$((fail + 1)); printf '  FAIL  %s\n' "$1"; [[ -n "${2:-}" ]] && printf '        %s\n' "$2"; }
+check() { if eval "$2"; then ok "$1"; else bad "$1" "${3:-}"; fi; }
+
+fresh() {
+  export HEAVY_HOME="$TMP/$1" HEAVY_CONFIG="$TMP/$1.config" HEAVY_RULES="$TMP/$1.rules"
+  unset HEAVY_TEST_BUSY HEAVY_MAX HEAVY_MIN HEAVY_RESERVE_CORES HEAVY_WARM_SECS HEAVY_WARM_CORES HEAVY_AGENT_MODE
+  : >"$HEAVY_CONFIG"
+}
+starts() { grep -c $'\tstart' "$HEAVY_HOME/heavy.log" 2>/dev/null || echo 0; }
+
+echo "gate"
+
+fresh passthrough
+out="$("$HEAVY" sh -c 'echo out; echo err >&2; exit 7' 2>&1)"; rc=$?
+check "passes output and exit code through" '[[ "$out" == $'"'"'out\nerr'"'"' && $rc == 7 ]]' "rc=$rc out=$out"
+
+fresh nested
+out="$(HEAVY_LOCK_HELD=1 "$HEAVY" echo nested)"
+check "nested call runs without queuing" '[[ "$out" == nested && ! -f "$HEAVY_HOME/heavy.log" ]]'
+
+fresh burst
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_WARM_CORES=1 HEAVY_RESERVE_CORES=0
+# the queue head is re-evaluated every POLL (1 s), so four jobs are in within about three seconds
+for _ in 1 2 3 4; do "$HEAVY" sleep 5 & done
+sleep 4
+check "admits a burst back to back when there is room" '[[ $(starts) == 4 ]]' "started=$(starts)"
+wait
+
+fresh warm
+# limit = NCPU - RESERVE = 2 cores; each warming job reserves 1 -> two admitted, the rest wait for warm-up to end
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_WARM_CORES=1 HEAVY_WARM_SECS=4 HEAVY_RESERVE_CORES=$((NCPU - 2))
+for _ in 1 2 3 4; do "$HEAVY" sleep 6 & done
+sleep 2.5
+n1=$(starts)
+sleep 3.5
+n2=$(starts)
+check "warm-up reservation holds back further admissions" '[[ $n1 == 3 && $n2 == 4 ]]' "after 2.5s=$n1 (want 3: MIN + 2 reserved), after 6s=$n2"
+wait
+
+fresh max
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=2 HEAVY_WARM_CORES=0
+for _ in 1 2 3; do "$HEAVY" sleep 3 & done
+sleep 2
+check "never exceeds MAX" '[[ $(starts) == 2 ]]' "started=$(starts)"
+wait
+
+fresh overload
+export HEAVY_TEST_BUSY=999 HEAVY_MAX=8
+"$HEAVY" sleep 3 & a=$!
+sleep 0.5
+"$HEAVY" true & b=$!
+sleep 2
+check "MIN admits one even when the machine is busy; the next waits" '[[ $(starts) == 1 ]]' "started=$(starts)"
+kill -TERM "$b"; wait "$b" 2>/dev/null
+check "a killed waiter removes its ticket" '[[ -z "$(ls "$HEAVY_HOME/queue")" ]]'
+wait "$a"
+check "holder released after exit" '[[ -z "$(ls "$HEAVY_HOME/holders")" ]]'
+
+fresh term
+"$HEAVY" sleep 30 & a=$!
+sleep 1
+kill -TERM "$a"; wait "$a" 2>/dev/null; rc=$?
+check "TERM is forwarded and the slot freed" '[[ $rc == 143 && -z "$(ls "$HEAVY_HOME/holders")" ]]' "rc=$rc"
+
+fresh config
+printf 'MAX = 3\nWARM_SECS=7 # trailing comment\nHOME="%s"\n' "$TMP/elsewhere" >"$HEAVY_CONFIG"
+out="$(env -u HEAVY_HOME "$HEAVY" config)"
+check "reads the config file" '[[ "$out" == *"MAX            3"* && "$out" == *"WARM_SECS      7"* && "$out" == *"$TMP/elsewhere"* ]]'
+out="$(HEAVY_MAX=5 "$HEAVY" config)"
+check "environment overrides the config file" '[[ "$out" == *"MAX            5"* ]]'
+
+echo "classify"
+fresh classify
+for c in "pnpm test" "npx tsc --noEmit" "pnpm install" "cargo build --release" "make -j8" "cd app && pnpm run build" "npx playwright test"; do
+  check "heavy: $c" '[[ "$("$HEAVY" classify "$c")" == heavy ]]'
+done
+for c in "pnpm dev" "vitest --watch" "git commit -m 'add test'" "ls -la" "heavy pnpm test" "bash ~/.claude/locks/heavy.sh pnpm test" "python3 script.py"; do
+  check "light: $c" '[[ "$("$HEAVY" classify "$c")" == light ]]'
+done
+printf 'include (^|[[:space:]])python3[[:space:]]+-m[[:space:]]+unittest\nexclude pnpm[[:space:]]+test:smoke\n' >"$HEAVY_RULES"
+check "rules file can add heavy patterns" '[[ "$("$HEAVY" classify "python3 -m unittest discover")" == heavy ]]'
+check "rules file can exclude patterns" '[[ "$("$HEAVY" classify "pnpm test:smoke")" == light ]]'
+
+echo "hooks"
+fresh hooks
+input() { printf '{"session_id":"t","permission_mode":"%s","tool_name":"Bash","tool_input":{"command":%s,"description":"d","timeout":1000}}' "$1" "$2"; }
+valid() { /usr/bin/plutil -convert xml1 -o /dev/null - 2>/dev/null; }
+heavy_cmd='"cd app && pnpm test -- --run \"a b\""'
+check "guide mode stays silent" '[[ -z "$(input default "$heavy_cmd" | "$HEAVY" hook pre)$(input default "$heavy_cmd" | "$HEAVY" hook post)" ]]'
+export HEAVY_AGENT_MODE=nudge
+out="$(input default "$heavy_cmd" | "$HEAVY" hook post)"
+check "nudge adds context after a heavy command" '[[ "$out" == *additionalContext* ]] && printf "%s" "$out" | valid'
+check "nudge stays silent before the command" '[[ -z "$(input default "$heavy_cmd" | "$HEAVY" hook pre)" ]]'
+check "nudge ignores light commands" '[[ -z "$(input default "\"ls\"" | "$HEAVY" hook post)" ]]'
+check "nudge ignores already wrapped commands" '[[ -z "$(input default "\"heavy pnpm test\"" | "$HEAVY" hook post)" ]]'
+check "background commands are left alone" '[[ -z "$(printf "%s" "{\"tool_input\":{\"command\":\"pnpm test\",\"run_in_background\":true}}" | "$HEAVY" hook post)" ]]'
+export HEAVY_AGENT_MODE=enforce
+enforce_out="$(input default "$heavy_cmd" | "$HEAVY" hook pre)"
+out="$(input default '"pnpm test"' | "$HEAVY" hook pre)"
+check "enforce catches a command ending in the keyword" '[[ "$out" == *\"deny\"* ]]' "$out"
+out="$enforce_out"
+check "enforce denies with the wrapped command" '[[ "$out" == *\"deny\"* && "$out" == *"heavy cd app"* ]] && printf "%s" "$out" | valid'
+export HEAVY_AGENT_MODE=wrap
+out="$(input bypassPermissions "$heavy_cmd" | "$HEAVY" hook pre)"
+check "wrap rewrites the command under bypassPermissions" '[[ "$out" == *updatedInput* && "$out" == *"heavy "* && "$out" == *description* && "$out" == *timeout* ]] && printf "%s" "$out" | valid' "$out"
+# a compound command with quotes must survive the rewrite: run the rewritten form for real
+out="$(input bypassPermissions '"cd app && npx tsc --version >/dev/null 2>&1; printf \"%s|\" \"a b\" \"$PWD\""' | "$HEAVY" hook pre)"
+inner="$(printf '%s' "$out" | plutil -extract hookSpecificOutput.updatedInput.command raw -o - -)"
+mkdir -p "$TMP/app"
+ran="$(cd "$TMP" && PATH="$ROOT/bin:$PATH" eval "$inner")"
+check "rewritten command runs through the gate in the same directory" '[[ "$ran" == "a b|$TMP/app|" ]]' "inner=$inner ran=$ran"
+out="$(input default "$heavy_cmd" | "$HEAVY" hook pre)"
+check "wrap falls back to deny where it would skip a permission prompt" '[[ "$out" == *\"deny\"* ]]'
+check "hook decisions are logged" '[[ $(grep -c $'"'"'\thook'"'"' "$HEAVY_HOME/heavy.log") -ge 4 ]]'
+
+echo "mode"
+fresh mode
+"$HEAVY" mode nudge >/dev/null
+check "mode writes AGENT_MODE to the config file" '[[ "$("$HEAVY" mode)" == nudge ]] && grep -q "^AGENT_MODE=nudge$" "$HEAVY_CONFIG"'
+"$HEAVY" mode enforce >/dev/null
+check "mode replaces the existing value" '[[ $(grep -c AGENT_MODE "$HEAVY_CONFIG") == 1 && "$("$HEAVY" mode)" == enforce ]]'
+check "mode rejects unknown values" '! "$HEAVY" mode bogus 2>/dev/null'
+
+echo "shims"
+fresh shimtest
+export HEAVY_SHIM_DIR="$TMP/shims"
+mkdir -p "$TMP/tools"
+printf '#!/bin/sh\necho "real pnpm $* held=${HEAVY_LOCK_HELD:-}"\n' >"$TMP/tools/pnpm"; chmod +x "$TMP/tools/pnpm"
+"$HEAVY" shim install pnpm >/dev/null
+check "shim install links the tool" '[[ -L "$TMP/shims/pnpm" && "$("$HEAVY" shim list)" == pnpm ]]'
+out="$(PATH="$TMP/shims:$TMP/tools:$PATH" pnpm dev)"
+check "shim passes light commands straight through" '[[ "$out" == "real pnpm dev held=" && ! -f "$HEAVY_HOME/heavy.log" ]]' "$out"
+out="$(PATH="$TMP/shims:$TMP/tools:$PATH" pnpm test)"
+check "shim sends heavy commands through the gate" '[[ "$out" == "real pnpm test held=1" && $(starts) == 1 ]]' "$out"
+out="$(PATH="$TMP/shims:$TMP/tools:$PATH" HEAVY_LOCK_HELD=1 pnpm test)"
+check "shim inside the gate does not queue again" '[[ "$out" == "real pnpm test held=1" && $(starts) == 1 ]]' "$out"
+"$HEAVY" shim uninstall >/dev/null
+check "shim uninstall removes the links" '[[ ! -e "$TMP/shims" ]]' "$(ls -la "$TMP/shims" 2>&1)"
+unset HEAVY_SHIM_DIR
+
+rm -rf "$TMP"
+echo
+echo "$pass passed, $fail failed"
+(( fail == 0 ))
