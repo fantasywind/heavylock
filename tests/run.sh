@@ -2,6 +2,7 @@
 # Self-contained tests for bin/heavy (no dependencies). Usage: tests/run.sh
 # Each test gets an isolated HEAVY_HOME and config; CPU load is pinned with HEAVY_TEST_BUSY.
 set -u
+unset HEAVY_LOCK_HELD   # the suite may itself run under heavy
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HEAVY="$ROOT/bin/heavy"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}"/heavy-test.XXXXXX)"; TMP="$(cd "$TMP" && pwd)"
@@ -28,6 +29,8 @@ check "passes output and exit code through" '[[ "$out" == $'"'"'out\nerr'"'"' &&
 fresh nested
 out="$(HEAVY_LOCK_HELD=1 "$HEAVY" echo nested)"
 check "nested call runs without queuing" '[[ "$out" == nested && ! -f "$HEAVY_HOME/heavy.log" ]]'
+out="$(HEAVY_LOCK_HELD=1 "$HEAVY" mode)"
+check "subcommands still work when nested" '[[ "$out" == guide ]]'
 
 fresh burst
 export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_WARM_CORES=1 HEAVY_RESERVE_CORES=0

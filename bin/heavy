@@ -30,9 +30,13 @@ SELF_NAME="${0##*/}"
 # invoked through a shim (a symlink named after a tool): handled below once classify() exists
 if [[ "$SELF_NAME" != heavy* ]]; then
   SHIM_TOOL="$SELF_NAME"
-elif [[ -n "${HEAVY_LOCK_HELD:-}" ]] && [[ "${1:-}" != "hook" ]] && [[ "${1:-}" != "status" ]]; then
-  [[ "${1:-}" == "--" ]] && shift
-  exec "$@"
+elif [[ -n "${HEAVY_LOCK_HELD:-}" ]]; then
+  # nested inside another heavy: run the command at once (subcommands still work as usual)
+  case "${1:-}" in
+    ""|help|-h|--help|version|--version|status|config|classify|hook|mode|shim) ;;
+    --) shift; exec "$@" ;;
+    *) exec "$@" ;;
+  esac
 fi
 
 # ---------- configuration ----------
