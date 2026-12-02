@@ -1,0 +1,29 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: |
+          brew list shellcheck >/dev/null 2>&1 || brew install shellcheck
+          shellcheck -S warning bin/heavy tests/run.sh install.sh uninstall.sh scripts/*.sh plugin/bin/heavy-hook
+      - name: gate, classifier and hook tests
+        run: tests/run.sh
+      - name: build the app
+        run: scripts/build-app.sh
+      - name: render snapshots
+        run: |
+          app=dist/HeavyLock.app/Contents/MacOS/HeavyLock
+          $app --snapshot shots/en --demo --queued -AppleLanguages '(en)'
+          $app --snapshot shots/zh-Hant --demo -AppleLanguages '(zh-Hant)'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshots
+          path: shots
