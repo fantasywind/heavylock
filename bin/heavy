@@ -1,0 +1,376 @@
+#!/usr/bin/env bash
+# heavy — a machine-wide admission gate for heavy commands (build, test, typecheck, lint, e2e, install).
+#
+#   heavy <command...>        run <command> once the machine has room for it
+#   heavy -- <command...>     same, for commands whose name collides with a subcommand
+#   heavy status [--json]     show running and queued jobs
+#   heavy config              show the effective configuration
+#   heavy hook pre|post       Claude Code hook entry point (reads hook JSON on stdin)
+#   heavy classify <command>  print heavy / light for a command line
+#   heavy mode [off|guide|nudge|wrap|enforce]   show or set the Claude Code integration level
+#   heavy shim install <tool...> | uninstall | list
+#                             machine-wide PATH shims: `pnpm test` etc. go through the gate for every
+#                             caller (people, Claude Code, other agents); light commands pass straight through
+#   heavy version | help
+#
+# Admission (first come, first served; only the head of the queue is evaluated):
+#   - fewer than MIN jobs running            -> admit
+#   - MAX jobs running                       -> wait
+#   - busy cores + WARM_CORES per job admitted less than WARM_SECS ago <= cores - RESERVE_CORES,
+#     available memory >= MIN_FREE_PCT and no memory pressure -> admit
+# Nested calls (HEAVY_LOCK_HELD set by an outer heavy) run immediately.
+#
+# Requires macOS and /bin/bash 3.2. When replacing this file, write a new file and mv it over:
+# bash reads scripts incrementally, so editing in place breaks running gates.
+# SPDX-License-Identifier: MIT
+
+HEAVY_VERSION="0.1.0"
+SELF_NAME="${0##*/}"
+
+# invoked through a shim (a symlink named after a tool): handled below once classify() exists
+if [[ "$SELF_NAME" != heavy* ]]; then
+  SHIM_TOOL="$SELF_NAME"
+elif [[ -n "${HEAVY_LOCK_HELD:-}" ]] && [[ "${1:-}" != "hook" ]] && [[ "${1:-}" != "status" ]]; then
+  [[ "${1:-}" == "--" ]] && shift
+  exec "$@"
+fi
+
+# ---------- configuration ----------
+
+HEAVY_CONFIG="${HEAVY_CONFIG:-$HOME/.config/heavylock/config}"
+
+# config file: KEY=VALUE lines (keys as below, without the HEAVY_ prefix), read once;
+# the environment (HEAVY_<KEY>) wins over the file
+CFG_KEYS=" "
+if [[ -f "$HEAVY_CONFIG" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    if [[ "$line" =~ ^[[:space:]]*([A-Z_]+)[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]]; then
+      v="${BASH_REMATCH[2]}"; v="${v%\"}"; v="${v#\"}"
+      eval "CFG_${BASH_REMATCH[1]}=\"\${v/#\~/\$HOME}\""
+      CFG_KEYS="$CFG_KEYS${BASH_REMATCH[1]} "
+    fi
+  done <"$HEAVY_CONFIG"
+fi
+cfg() {
+  local env="HEAVY_$1" file="CFG_$1"
+  if [[ -n "${!env:-}" ]]; then echo "${!env}"; elif [[ "$CFG_KEYS" == *" $1 "* ]]; then echo "${!file}"; else echo "$2"; fi
+}
+
+AGENT_MODE="$(cfg AGENT_MODE guide)"
+RULES="$(cfg RULES "$HOME/.config/heavylock/rules")"
+STATE="$(cfg HOME "$HOME/.local/state/heavylock")"
+DIR="$STATE/holders"
+QDIR="$STATE/queue"
+LOG="$STATE/heavy.log"
+
+# gate settings need the core count; hooks skip this
+load_gate_config() {
+  NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+  MIN="$(cfg MIN 1)"
+  MAX="$(cfg MAX $(( NCPU / 2 > 8 ? 8 : (NCPU / 2 < 2 ? 2 : NCPU / 2) )))"
+  RESERVE="$(cfg RESERVE_CORES $(( (NCPU + 4) / 5 )))"
+  MIN_FREE="$(cfg MIN_FREE_PCT 25)"
+  WARM_SECS="$(cfg WARM_SECS 10)"
+  WARM_CORES="$(cfg WARM_CORES 2)"
+  POLL="$(cfg POLL 1)"
+}
+
+log() {
+  mkdir -p "$STATE"
+  if [[ -f "$LOG" ]] && (( $(stat -f %z "$LOG" 2>/dev/null || echo 0) > 5242880 )); then mv -f "$LOG" "$LOG.1"; fi
+  printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG"
+}
+
+alive() { [[ -n "$1" ]] && kill -0 "$1" 2>/dev/null; }
+
+cpu_busy() {
+  if [[ -n "${HEAVY_TEST_BUSY:-}" ]]; then echo "$HEAVY_TEST_BUSY"; return; fi
+  ps -A -o %cpu= | awk '{s+=$1} END {printf "%.1f", s/100}'
+}
+
+# prints "<running> <warming>", removing entries whose owner died
+count_holders() {
+  local n=0 young=0 d p age now
+  now=$(date +%s)
+  for d in "$DIR"/*/; do
+    [[ -d "$d" ]] || continue
+    p="$(cat "$d/pid" 2>/dev/null)"
+    age=$(( now - $(stat -f %m "$d" 2>/dev/null || echo 0) ))
+    if [[ -z "$p" ]]; then
+      # just created, pid not written yet; stale after 60 s
+      if (( age > 60 )); then rm -rf "$d"; else n=$((n + 1)); young=$((young + 1)); fi
+    elif alive "$p"; then
+      n=$((n + 1))
+      if (( age < WARM_SECS )); then young=$((young + 1)); fi
+    else
+      rm -rf "$d"
+    fi
+  done
+  echo "$n $young"
+}
+
+# head of the queue (same second ordered by pid), removing tickets whose owner died
+queue_head() {
+  local f p
+  for f in $(ls "$QDIR" 2>/dev/null | sort); do
+    p="${f#*-}"; p="$((10#$p))"
+    if alive "$p"; then echo "$f"; return; fi
+    rm -f "$QDIR/$f"
+  done
+}
+
+# ---------- classification (shared by hooks and `heavy classify`) ----------
+
+DEFAULT_INCLUDE='(^|[[:space:]/;&|(])(test|tests|build|typecheck|type-check|tsc|lint|eslint|e2e|vitest|jest|playwright|cypress|mocha|pytest|tox|cargo[[:space:]]+(build|test|check|clippy)|go[[:space:]]+(build|test|vet)|xcodebuild|swift[[:space:]]+(build|test)|gradle|gradlew|mvn|make|bazel|nx[[:space:]]+(run-many|affected)|turbo[[:space:]]+run)([[:space:]:;&|)]|$)|(^|[[:space:]])(npm|pnpm|yarn|bun)[[:space:]]+(install|i|ci|add)([[:space:]]|$)'
+DEFAULT_EXCLUDE='(^|[[:space:]:])(dev|start|serve|preview|watch|storybook)([[:space:]:]|$)|--watch|(^|[[:space:]])(git|gh|cat|ls|grep|rg|echo|which|type|head|tail|less)[[:space:]]'
+
+# prints "heavy" or "light"
+classify() {
+  local cmd="$1" inc="$DEFAULT_INCLUDE" exc="$DEFAULT_EXCLUDE" line extra_inc="" extra_exc=""
+  if [[ -f "$RULES" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      case "$line" in
+        include\ *) extra_inc="${extra_inc:+$extra_inc|}${line#include }" ;;
+        exclude\ *) extra_exc="${extra_exc:+$extra_exc|}${line#exclude }" ;;
+      esac
+    done <"$RULES"
+  fi
+  if [[ "$cmd" =~ (^|[[:space:];&|])(heavy|[^[:space:]]*/heavy|[^[:space:]]*heavy\.sh)[[:space:]] ]]; then echo light; return; fi
+  if [[ -n "$extra_exc" ]] && [[ "$cmd" =~ $extra_exc ]]; then echo light; return; fi
+  if [[ -n "$extra_inc" ]] && [[ "$cmd" =~ $extra_inc ]]; then echo heavy; return; fi
+  if [[ "$cmd" =~ $exc ]]; then echo light; return; fi
+  if [[ "$cmd" =~ $inc ]]; then echo heavy; return; fi
+  echo light
+}
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  printf '%s' "$s"
+}
+
+shell_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+
+# ---------- Claude Code hooks ----------
+# modes: guide (L1, hooks do nothing) | nudge (L2) | wrap (L3) | enforce (L4)
+
+hook() {
+  local phase="$1" input cmd bg mode perm wrapped reason
+  mode="$AGENT_MODE"
+  case "$phase:$mode" in pre:wrap|pre:enforce|post:nudge) ;; *) exit 0 ;; esac
+  input="$(cat)"
+  # fast path on the raw JSON: no keyword that could make a command heavy (exact rules run on the command below)
+  [[ "$input" =~ (test|build|check|tsc|lint|e2e|vitest|jest|playwright|cypress|mocha|tox|cargo|go|swift|gradle|mvn|make|bazel|nx|turbo|install|ci|add|\ i[\ \"]) ]] || [[ -f "$RULES" ]] || exit 0
+  cmd="$(printf '%s' "$input" | plutil -extract tool_input.command raw -o - - 2>/dev/null)" || exit 0
+  [[ "$(classify "$cmd")" == "heavy" ]] || exit 0
+  bg="$(printf '%s' "$input" | plutil -extract tool_input.run_in_background raw -o - - 2>/dev/null)"
+  [[ "$bg" == "true" || "$bg" == "1" ]] && exit 0
+  perm="$(printf '%s' "$input" | plutil -extract permission_mode raw -o - - 2>/dev/null)"
+  wrapped="heavy ${SHELL:-/bin/bash} -c $(shell_quote "$cmd")"
+  local action=""
+  case "$phase:$mode" in
+    pre:wrap)
+      # rewriting needs permissionDecision=allow, which skips the user's permission prompt,
+      # so only rewrite where nothing would have been asked anyway; elsewhere fall back to deny
+      if [[ "$perm" == "bypassPermissions" ]]; then action=wrap; else action=deny; fi ;;
+    pre:enforce) action=deny ;;
+    post:nudge) action=nudge ;;
+  esac
+  [[ -n "$action" ]] || exit 0
+  log "hook  action=$action mode=$mode cwd=$PWD cmd=$(printf '%s' "$cmd" | tr '\n\t' '  ' | cut -c1-200)"
+  case "$action" in
+    wrap)
+      local tool_input
+      tool_input="$(printf '%s' "$input" | plutil -extract tool_input json -o - - | plutil -replace command -string "$wrapped" -o - - 2>/dev/null)" || exit 0
+      tool_input="$(printf '%s' "$tool_input" | plutil -convert json -o - - 2>/dev/null)" || exit 0
+      printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"wrapped with heavy","updatedInput":%s}}\n' "$tool_input"
+      ;;
+    deny)
+      reason="This is a heavy command. Re-run it through the machine-wide gate: heavy $cmd  (for compound commands: $wrapped)"
+      printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$(json_escape "$reason")"
+      ;;
+    nudge)
+      reason="That command was heavy but ran outside the gate. Next time run heavy commands as: heavy <command>. Do not wrap dev servers, watchers or single-threaded scripts."
+      printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$(json_escape "$reason")"
+      ;;
+  esac
+  exit 0
+}
+
+# ---------- status ----------
+
+status() {
+  local json=0 d p cmd since q first=1
+  [[ "${1:-}" == "--json" ]] && json=1
+  local now; now=$(date +%s)
+  if (( json )); then printf '{"version":"%s","ncpu":%s,"max":%s,"running":[' "$HEAVY_VERSION" "$NCPU" "$MAX"; fi
+  for d in "$DIR"/*/; do
+    [[ -d "$d" ]] || continue
+    p="$(cat "$d/pid" 2>/dev/null)"; alive "$p" || continue
+    cmd="$(cat "$d/cmd" 2>/dev/null)"; since=$(stat -f %m "$d")
+    if (( json )); then
+      (( first )) || printf ','; first=0
+      printf '{"pid":%s,"since":%s,"cmd":"%s"}' "$p" "$since" "$(json_escape "$cmd")"
+    else
+      printf 'running  %6ss  pid %-6s %s\n' "$(( now - since ))" "$p" "$cmd"
+    fi
+  done
+  if (( json )); then printf '],"queued":['; first=1; fi
+  for q in $(ls "$QDIR" 2>/dev/null | sort); do
+    p="$((10#${q#*-}))"; alive "$p" || continue
+    if (( json )); then
+      (( first )) || printf ','; first=0
+      printf '{"pid":%s,"since":%s}' "$p" "${q%%-*}"
+    else
+      printf 'queued   %6ss  pid %s\n' "$(( now - ${q%%-*} ))" "$p"
+    fi
+  done
+  (( json )) && printf ']}\n'
+  return 0
+}
+
+show_config() {
+  cat <<EOF
+version        $HEAVY_VERSION
+config         $HEAVY_CONFIG
+state          $STATE
+cores          $NCPU
+MIN            $MIN
+MAX            $MAX
+RESERVE_CORES  $RESERVE   (admit while busy + warm-up <= $(( NCPU - RESERVE )) cores)
+MIN_FREE_PCT   $MIN_FREE
+WARM_SECS      $WARM_SECS
+WARM_CORES     $WARM_CORES
+POLL           $POLL
+AGENT_MODE     $AGENT_MODE
+RULES          $RULES
+EOF
+}
+
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+
+SHIM_DIR="$(cfg SHIM_DIR "$HOME/.local/share/heavylock/shims")"
+
+# the real executable for a shimmed tool: the first match on PATH outside the shim directory
+real_tool() {
+  local dir IFS=:
+  for dir in $PATH; do
+    [[ "$dir" == "$SHIM_DIR" || "$dir" == "${SHIM_DIR%/}/" ]] && continue
+    if [[ -x "$dir/$1" && ! -d "$dir/$1" ]]; then echo "$dir/$1"; return 0; fi
+  done
+  return 1
+}
+
+shim() {
+  local self t
+  self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+  [[ -L "$0" ]] && self="$(readlink "$0")"
+  case "${1:-list}" in
+    install)
+      shift
+      [[ $# -gt 0 ]] || set -- npm npx pnpm yarn bun jest vitest tsc eslint playwright make cargo go gradle mvn xcodebuild
+      mkdir -p "$SHIM_DIR"
+      for t in "$@"; do ln -sfn "$self" "$SHIM_DIR/$t"; echo "shim $SHIM_DIR/$t"; done
+      case ":$PATH:" in
+        *":$SHIM_DIR:"*) ;;
+        *) echo; echo "Add the shim directory in front of PATH (e.g. in ~/.zshrc):"; echo "  export PATH=\"$SHIM_DIR:\$PATH\"" ;;
+      esac ;;
+    uninstall)
+      for t in "$SHIM_DIR"/*; do [[ -L "$t" ]] && rm -f "$t"; done
+      rmdir "$SHIM_DIR" 2>/dev/null
+      echo "removed shims from $SHIM_DIR (remove it from PATH too)" ;;
+    list) for t in "$SHIM_DIR"/*; do [[ -L "$t" ]] && echo "${t##*/}"; done; return 0 ;;
+    *) echo "usage: heavy shim install [tool...] | uninstall | list" >&2; return 2 ;;
+  esac
+}
+
+set_mode() {
+  local m="${1:-}"
+  if [[ -z "$m" ]]; then echo "$AGENT_MODE"; return 0; fi
+  case "$m" in off|guide|nudge|wrap|enforce) ;; *) echo "modes: off guide nudge wrap enforce" >&2; return 2 ;; esac
+  mkdir -p "$(dirname "$HEAVY_CONFIG")"
+  if [[ -f "$HEAVY_CONFIG" ]] && grep -qE '^[[:space:]]*AGENT_MODE[[:space:]]*=' "$HEAVY_CONFIG"; then
+    sed -E "s/^[[:space:]]*AGENT_MODE[[:space:]]*=.*/AGENT_MODE=$m/" "$HEAVY_CONFIG" >"$HEAVY_CONFIG.tmp" && mv -f "$HEAVY_CONFIG.tmp" "$HEAVY_CONFIG"
+  else
+    echo "AGENT_MODE=$m" >>"$HEAVY_CONFIG"
+  fi
+  echo "AGENT_MODE=$m ($HEAVY_CONFIG)"
+}
+
+# ---------- shim mode ----------
+
+if [[ -n "${SHIM_TOOL:-}" ]]; then
+  real="$(real_tool "$SHIM_TOOL")" || { echo "heavy: $SHIM_TOOL not found on PATH" >&2; exit 127; }
+  if [[ -n "${HEAVY_LOCK_HELD:-}" ]] || [[ "$(classify "$SHIM_TOOL $*")" != heavy ]]; then exec "$real" "$@"; fi
+  set -- "$real" "$@"
+else
+
+# ---------- dispatch ----------
+
+case "${1:-}" in
+  ""|help|-h|--help) usage; exit 0 ;;
+  version|--version) echo "heavy $HEAVY_VERSION"; exit 0 ;;
+  status) shift; load_gate_config; status "$@"; exit $? ;;
+  config) load_gate_config; show_config; exit 0 ;;
+  classify) shift; classify "$*"; exit 0 ;;
+  hook) shift; hook "${1:-pre}" ;;
+  mode) shift; set_mode "$@"; exit $? ;;
+  shim) shift; shim "$@"; exit $? ;;
+  --) shift ;;
+esac
+[[ $# -gt 0 ]] || { usage; exit 2; }
+fi
+load_gate_config
+
+# ---------- gate ----------
+
+mkdir -p "$DIR" "$QDIR"
+me=$$
+ticket="$QDIR/$(date +%s)-$(printf '%07d' "$me")"
+holder="$DIR/h-$me"
+: >"$ticket"
+t_enq=$(date +%s)
+cleanup() { rm -f "$ticket"; rm -rf "$holder"; }
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+while :; do
+  if [[ "$(queue_head)" == "${ticket##*/}" ]]; then
+    read -r h young <<<"$(count_holders)"
+    if (( h < MAX )); then
+      busy="$(cpu_busy)"
+      free="$(sysctl -n kern.memorystatus_level 2>/dev/null || echo 100)"
+      pres="$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1)"
+      ok=0
+      if (( h < MIN )); then
+        ok=1; why="min"
+      elif (( free >= MIN_FREE )) && (( pres <= 1 )) &&
+        awk -v b="$busy" -v w="$((young * WARM_CORES))" -v lim="$((NCPU - RESERVE))" 'BEGIN { exit !(b + w <= lim) }'; then
+        ok=1; why="load"
+      fi
+      if (( ok )) && mkdir "$holder" 2>/dev/null; then
+        echo "$me" >"$holder/pid"
+        printf '%s :: %s\n' "$PWD" "$*" >"$holder/cmd"
+        rm -f "$ticket"
+        break
+      fi
+    fi
+  fi
+  sleep "$POLL"
+done
+
+t_start=$(date +%s)
+cmd_short="$(printf '%s' "$*" | tr '\n\t' '  ' | cut -c1-200)"
+log "start pid=$me wait=$((t_start - t_enq))s holders=$((h + 1)) warm=$young cpu=$busy/$NCPU free=${free}% why=$why cwd=$PWD cmd=$cmd_short"
+# run the child in the background so INT/TERM can be forwarded immediately; <&0 keeps stdin
+HEAVY_LOCK_HELD=1 "$@" <&0 &
+child=$!
+trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=130(INT) cmd=$cmd_short"; cleanup; exit 130' INT
+trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=143(TERM) cmd=$cmd_short"; cleanup; exit 143' TERM
+wait "$child"
+rc=$?
+log "end   pid=$me run=$(( $(date +%s) - t_start ))s rc=$rc cmd=$cmd_short"
+exit "$rc"
