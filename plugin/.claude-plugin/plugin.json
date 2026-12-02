@@ -1,0 +1,10 @@
+{
+  "name": "heavylock",
+  "version": "0.1.0",
+  "description": "Queue heavy commands through the machine-wide `heavy` gate. Skill for when to wrap, hooks for the Nudge / Auto-wrap / Enforce levels, and /heavylock commands.",
+  "author": { "name": "fantasywind" },
+  "homepage": "https://github.com/fantasywind/heavylock",
+  "repository": "https://github.com/fantasywind/heavylock",
+  "license": "MIT",
+  "keywords": ["build", "test", "queue", "concurrency", "macos"]
+}

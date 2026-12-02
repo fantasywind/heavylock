@@ -1,0 +1,11 @@
+{
+  "name": "heavylock",
+  "owner": { "name": "fantasywind" },
+  "plugins": [
+    {
+      "name": "heavylock",
+      "source": "./plugin",
+      "description": "Queue heavy commands (build, test, typecheck, install) through a machine-wide gate so parallel Claude Code sessions don't overload the machine."
+    }
+  ]
+}

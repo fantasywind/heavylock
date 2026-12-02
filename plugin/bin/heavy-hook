@@ -1,0 +1,10 @@
+#!/bin/bash
+# Claude Code hook entry: hands the hook JSON to `heavy hook pre|post`.
+# What it does depends on AGENT_MODE in ~/.config/heavylock/config (guide: nothing, nudge, wrap, enforce).
+# If heavy is not installed it does nothing, so the plugin never blocks a session.
+for h in "$(command -v heavy 2>/dev/null)" "$HOME/.local/bin/heavy" /opt/homebrew/bin/heavy /usr/local/bin/heavy \
+         /Applications/HeavyLock.app/Contents/Resources/bin/heavy "$HOME/Applications/HeavyLock.app/Contents/Resources/bin/heavy"; do
+  [[ -n "$h" && -x "$h" ]] && exec "$h" hook "${1:-pre}"
+done
+cat >/dev/null
+exit 0
