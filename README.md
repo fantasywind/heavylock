@@ -16,7 +16,7 @@ heavy bash -c 'cd apps/web && pnpm build'
 
 - **`heavy`**: the gate itself, a single bash script with no dependencies. It works on its own.
 - **HeavyLock.app**: a menu bar monitor. It shows running and queued jobs, CPU and memory history per job, and which projects used the most. It also has the settings window.
-- **Claude Code integration**: five levels, from "tell Claude about it" to "refuse unwrapped heavy commands". You pick one, see [below](#claude-code-integration).
+- **Claude Code integration**: five levels, from "tell Claude about it" to "refuse unwrapped heavy commands". You pick one, see [below](#claude-code-integration). [Machine-wide shims](#machine-wide-shims) cover other tools and agents too.
 
 macOS 13 or later. MIT licensed.
 
@@ -39,87 +39,111 @@ Every start, end and hook decision is logged to `~/.local/state/heavylock/heavy.
 
 ## Install
 
-### Homebrew (signed and notarized)
+Pick one of the three. Each gives you the `heavy` command and the menu bar app.
+
+### Homebrew (recommended; signed and notarized)
 
 ```bash
 brew tap fantasywind/heavylock https://github.com/fantasywind/heavylock
+brew trust fantasywind/heavylock     # recent Homebrew versions require trusting third-party taps
 brew install --cask heavylock
 ```
 
-This installs HeavyLock.app and links `heavy` into Homebrew's `bin`. Open HeavyLock once. The setup window lets you pick the Claude Code level and turn on "Open at login". The app updates itself through Sparkle (or with `brew upgrade`).
+`heavy` is linked into Homebrew's `bin`. The app updates itself through Sparkle, or with `brew upgrade`.
 
 ### Download
 
-Get `HeavyLock-<version>.zip` from [Releases](https://github.com/fantasywind/heavylock/releases) and move HeavyLock.app to Applications. Then use **Settings → Command line → Install** to link `heavy` into `~/.local/bin`. For the command alone, use `heavy-<version>.tar.gz`.
+Get `HeavyLock-<version>.zip` from [Releases](https://github.com/fantasywind/heavylock/releases) and move HeavyLock.app to Applications. Open it and use **Settings → Command line → Install** to link `heavy` into `~/.local/bin`. For the command alone, use `heavy-<version>.tar.gz`.
 
 ### From source
 
 ```bash
 git clone https://github.com/fantasywind/heavylock && cd heavylock
-./install.sh                      # heavy + HeavyLock.app (needs Xcode Command Line Tools)
-./install.sh --cli-only           # just heavy
-./install.sh --mode nudge --plugin --claude-md   # choose the integration in one go
+./install.sh              # heavy + HeavyLock.app (needs Xcode Command Line Tools)
+./install.sh --cli-only   # just heavy
 ```
 
-`install.sh` puts `heavy` in `~/.local/bin` and the app in `~/Applications`. You can run it again to upgrade. Source builds are ad-hoc signed and update with `git pull && ./install.sh`.
+`heavy` goes to `~/.local/bin` and the app to `~/Applications`. Update with `git pull && ./install.sh`.
+
+### After installing
+
+Open HeavyLock. The first launch shows a setup window: pick the Claude Code integration level (see [the next section](#claude-code-integration)) and turn on "Open at login". If you don't use Claude Code, pick L0.
 
 ### Uninstall
 
-`./uninstall.sh` removes the following:
-- the app and the login item
-- `heavy`
-- any shims
-- the CLAUDE.md block
-- the Claude Code plugin
-
-Your config and history are kept. Add `--purge` to remove them too. With Homebrew, run `brew uninstall --cask heavylock` (add `--zap` to also remove the config and history).
+- **Homebrew**: `brew uninstall --cask heavylock`. Add `--zap` to also remove the config and history.
+- **Other installs**: run `./uninstall.sh` in the repo. It removes the app, the login item, `heavy`, any shims, the CLAUDE.md block and the plugin. Config and history are kept unless you add `--purge`.
 
 ## Claude Code integration
 
-Agents are the main source of parallel heavy commands. They are also the ones who forget to wrap them. HeavyLock offers five levels and leaves the choice to you. The default is **L1 Guide**.
+Agents run the most heavy commands in parallel, and they are the ones who forget to wrap them. The integration has five levels. The default is L1.
 
-| Level | `AGENT_MODE` | What happens | Unwrapped heavy commands | Permissions | Cost per command |
-|---|---|---|---|---|---|
-| **L0 Off** | `off` | Nothing. You use `heavy` yourself. | Not handled | Unchanged | none |
-| **L1 Guide** | `guide` | Claude gets instructions: the plugin's skill and/or a managed block in `~/.claude/CLAUDE.md`. | Usually wrapped; can be forgotten | Unchanged | none (no hooks act) |
-| **L2 Nudge** | `nudge` | After an unwrapped heavy command finishes, Claude is reminded to wrap the next one. | Run once outside the gate, then corrected | Unchanged | ~15 ms hook, heavy-looking commands only |
-| **L3 Auto-wrap** | `wrap` | The command is rewritten to `heavy …` before it runs. | Always gated | See below | ~15 ms hook |
-| **L4 Enforce** | `enforce` | The command is refused. The reason includes the exact command to run instead. | Always gated | Unchanged | ~15 ms hook + one extra agent round trip |
-| Machine-wide shims | (`heavy shim`) | `pnpm`, `jest`, `tsc` and others resolve to shims that route heavy invocations through the gate. | Always gated, for every caller | Unchanged | one extra exec per call |
+### 1. Pick a level
 
-How to choose:
+| Level             | When Claude forgets `heavy`                                   | Cost                                   |
+|-------------------|---------------------------------------------------------------|----------------------------------------|
+| **L0 Off**        | Nothing happens                                               | none                                   |
+| **L1 Guide**      | Claude is told up front; it usually wraps, sometimes forgets  | none                                   |
+| **L2 Nudge**      | The command runs as is; afterwards Claude is reminded         | that one run skips the gate            |
+| **L3 Auto-wrap**  | The command is rewritten to `heavy …` before it runs          | only in bypass-permissions sessions    |
+| **L4 Enforce**    | The command is refused with the fix; Claude reruns it         | one extra round trip                   |
 
-- **L1** fits most people. It costs nothing, but an agent may sometimes forget.
-- **L2** is the gentlest automatic correction. It never blocks a command and never changes what Claude may run. The heavy command still runs once outside the gate.
-- **L3** is the smoothest if you run sessions with `--dangerously-skip-permissions` (bypass permissions). Claude Code only lets a hook rewrite a command when the hook also approves it, and approving skips the permission prompt you would otherwise see. So HeavyLock only rewrites in sessions that would not have prompted anyway. In every other session L3 behaves like L4. It never grants a permission you didn't already give.
-- **L4** guarantees nothing heavy slips through without touching permissions. The price is a short refusal-and-retry exchange.
-- **Machine-wide shims** also catch people, scripts and other agents (Codex, Cursor and so on), not just Claude Code. They have the widest reach and therefore the most room for a wrong guess. Review the classification rules before you turn them on.
+- Not sure? Use **L1**.
+- Want a reminder when something slips through, without ever blocking a command? **L2**.
+- Want every heavy command queued? Use **L4**. If you always run sessions with `--dangerously-skip-permissions`, **L3** is smoother.
+- L2–L4 add a check of about 15 ms around each Bash command. L0 and L1 add nothing.
 
-### Setting it up
+> **Why L3 only works with bypass permissions**: Claude Code lets a hook rewrite a command only if the hook also approves it, and approving skips the permission prompt. HeavyLock never grants permissions you didn't give, so it only rewrites in sessions that would not have prompted anyway. Other sessions get the L4 behaviour.
 
-- **The plugin** contains:
-  - the `heavylock` skill (when to wrap, when not to)
-  - the hooks that L2–L4 need
-  - the commands `/heavylock:mode`, `/heavylock:status` and `/heavylock:setup`
+### 2. Set it up
 
-  Install it from inside Claude Code:
+| Level | CLAUDE.md block | Claude Code plugin |
+|-------|-----------------|--------------------|
+| L0    | not needed      | not needed         |
+| L1    | needed          | optional           |
+| L2–L4 | recommended     | **required**       |
 
-  ```
-  /plugin marketplace add fantasywind/heavylock
-  /plugin install heavylock@heavylock
-  ```
+- **The CLAUDE.md block** is a short, marked section in `~/.claude/CLAUDE.md` that tells Claude what to wrap and what not to. Every session reads it, and it can be removed cleanly.
+- **The plugin** provides the hooks L2–L4 need. It also carries the same guidance as a skill, plus `/heavylock:mode`, `/heavylock:status` and `/heavylock:setup`. At L0 and L1 its hooks exit immediately, so keeping it installed costs nothing.
 
-  At L0 and L1 the hooks exit immediately, so the plugin is safe to keep installed while you try levels.
-- **The CLAUDE.md block** is a short, marked section in `~/.claude/CLAUDE.md`. It is loaded in every session, which makes it the most reliable form of L1. Add or remove it in Settings, or with `install.sh --claude-md`. `uninstall.sh` removes it.
-- **Switching levels** works with any of the following. The change applies to the next command, with no restart:
-  - `heavy mode nudge`
-  - `/heavylock:mode nudge`
-  - the settings window
-- **Other agents**: add the text of [`share/claude-md-block.md`](share/claude-md-block.md) to their instruction file (for example `AGENTS.md`), or use the machine-wide shims.
+**Option A: the settings window** (works with every install method)
+
+1. Click HeavyLock in the menu bar → **Settings…**.
+2. Pick a level.
+3. Click **Add** next to "CLAUDE.md block". If the level needs the plugin, the window says so; click **Install** next to "Plugin".
 
 <p align="center"><img src="docs/images/settings.png" width="520" alt="Settings"></p>
 
-### What counts as heavy
+**Option B: the terminal**
+
+```bash
+heavy mode nudge     # the level: off | guide | nudge | wrap | enforce
+
+# the plugin (required for L2–L4); or type /plugin inside Claude Code
+claude plugin marketplace add fantasywind/heavylock
+claude plugin install heavylock@heavylock
+```
+
+From the terminal, the CLAUDE.md block can only be added with `./install.sh --claude-md` from a source checkout. With other installs, use the settings window. A source install can also do everything at once: `./install.sh --mode nudge --plugin --claude-md`.
+
+To change the level later, use `heavy mode <level>`, `/heavylock:mode <level>` or the settings window. The change applies to the next command, with no restart.
+
+**Other agents** (Codex, Cursor and so on): paste [`share/claude-md-block.md`](share/claude-md-block.md) into their instruction file (for example `AGENTS.md`), or use the machine-wide shims below.
+
+## Machine-wide shims
+
+This is a separate approach that works alongside any level. Instead of going through Claude Code, it intercepts `pnpm`, `jest`, `tsc` and other tools on your `PATH`, so people, scripts and every agent are covered. Light invocations (`pnpm dev`) run the real tool directly. Heavy ones (`pnpm test`) go through the gate.
+
+```bash
+heavy shim install                    # npm npx pnpm yarn bun jest vitest tsc eslint playwright make cargo go gradle mvn xcodebuild
+heavy shim install pnpm vitest        # or pick tools
+export PATH="$HOME/.local/share/heavylock/shims:$PATH"   # add to ~/.zshrc, before other PATH entries
+heavy shim uninstall
+```
+
+Shims have the widest reach and therefore the most room for a wrong guess. Check your usual commands with `heavy classify` before you turn them on.
+
+## What counts as heavy
 
 The hooks and shims classify the command line:
 - **Heavy**: test, build, typecheck/`tsc`, lint, e2e, vitest, jest, playwright, cypress, pytest, `cargo build/test`, `go build/test`, `xcodebuild`, gradle, mvn, make, bazel, and `npm/pnpm/yarn/bun install`.
@@ -133,17 +157,6 @@ exclude pnpm[[:space:]]+test:smoke
 ```
 
 (These are extended regular expressions, matched against the whole command line. `exclude` wins over `include`.)
-
-### Machine-wide shims
-
-```bash
-heavy shim install                    # npm npx pnpm yarn bun jest vitest tsc eslint playwright make cargo go gradle mvn xcodebuild
-heavy shim install pnpm vitest        # or pick tools
-export PATH="$HOME/.local/share/heavylock/shims:$PATH"   # add to ~/.zshrc, before other PATH entries
-heavy shim uninstall
-```
-
-A shim runs the real tool directly for light invocations (`pnpm dev`) and through the gate for heavy ones (`pnpm test`).
 
 ## Configuration
 

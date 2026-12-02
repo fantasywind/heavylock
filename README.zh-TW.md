@@ -16,7 +16,7 @@ heavy bash -c 'cd apps/web && pnpm build'
 
 - **`heavy`**：閘門本身，是一支沒有任何相依的 bash 腳本，可以單獨使用。
 - **HeavyLock.app**：選單列監控。顯示執行中和排隊中的工作、每個工作的 CPU 與記憶體曲線、各專案的用量，設定視窗也在這裡。
-- **Claude Code 整合**：五個等級，從「告訴 Claude 有這個工具」到「拒絕沒經過閘門的重指令」，由你選擇，見[下方說明](#claude-code-整合)。
+- **Claude Code 整合**：五個等級，從「告訴 Claude 有這個工具」到「拒絕沒經過閘門的重指令」，由你選擇，見[下方說明](#claude-code-整合)。另有不限於 Claude Code 的[全機轉接](#全機轉接)。
 
 需要 macOS 13 以上，採 MIT 授權。
 
@@ -39,87 +39,111 @@ heavy bash -c 'cd apps/web && pnpm build'
 
 ## 安裝
 
-### Homebrew（已簽章並通過 Apple 公證）
+以下三種方式擇一，都會裝好 `heavy` 指令和選單列 App。
+
+### Homebrew（建議；已簽章並通過 Apple 公證）
 
 ```bash
 brew tap fantasywind/heavylock https://github.com/fantasywind/heavylock
+brew trust fantasywind/heavylock     # 較新版的 Homebrew 要求先信任第三方 tap
 brew install --cask heavylock
 ```
 
-這會安裝 HeavyLock.app，並把 `heavy` 連結到 Homebrew 的 `bin`。打開 HeavyLock 一次，在設定引導視窗裡選擇 Claude Code 整合等級，並開啟「登入時開啟」。App 會透過 Sparkle 自動更新，也可以用 `brew upgrade` 更新。
+`heavy` 會連結到 Homebrew 的 `bin`。App 透過 Sparkle 自動更新，也可以用 `brew upgrade`。
 
 ### 直接下載
 
-從 [Releases](https://github.com/fantasywind/heavylock/releases) 下載 `HeavyLock-<版本>.zip`，把 HeavyLock.app 拖進「應用程式」，再到「設定 → 命令列 → 安裝」把 `heavy` 連結到 `~/.local/bin`。只需要指令的話，下載 `heavy-<版本>.tar.gz` 即可。
+從 [Releases](https://github.com/fantasywind/heavylock/releases) 下載 `HeavyLock-<版本>.zip`，把 HeavyLock.app 拖進「應用程式」，打開後到「設定 → 命令列 → 安裝」把 `heavy` 連結到 `~/.local/bin`。只要指令的話，下載 `heavy-<版本>.tar.gz`。
 
-### 從原始碼安裝
+### 從原始碼
 
 ```bash
 git clone https://github.com/fantasywind/heavylock && cd heavylock
-./install.sh                      # 安裝 heavy 與 HeavyLock.app（需要 Xcode Command Line Tools）
-./install.sh --cli-only           # 只安裝 heavy
-./install.sh --mode nudge --plugin --claude-md   # 一次設定好整合方式
+./install.sh              # heavy 與 HeavyLock.app（需要 Xcode Command Line Tools）
+./install.sh --cli-only   # 只裝 heavy
 ```
 
-`install.sh` 會把 `heavy` 放在 `~/.local/bin`、App 放在 `~/Applications`，重複執行即可升級。從原始碼建置的版本是 ad-hoc 簽章，更新方式是 `git pull && ./install.sh`。
+`heavy` 放在 `~/.local/bin`，App 放在 `~/Applications`。更新方式是 `git pull && ./install.sh`。
+
+### 裝完之後
+
+打開 HeavyLock，第一次會出現設定引導：選擇 Claude Code 整合等級（見[下一節](#claude-code-整合)），並開啟「登入時開啟」。沒在用 Claude Code 的話選 L0。
 
 ### 移除
 
-`./uninstall.sh` 會移除以下項目：
-- App 與登入項目
-- `heavy`
-- 全機轉接（如果有裝）
-- CLAUDE.md 區塊
-- Claude Code plugin
-
-設定檔和歷史紀錄會保留，加上 `--purge` 才一併刪除。用 Homebrew 安裝的，執行 `brew uninstall --cask heavylock`，加上 `--zap` 會連設定檔和歷史紀錄一起刪除。
+- **Homebrew**：`brew uninstall --cask heavylock`，加 `--zap` 連設定檔與歷史紀錄一起刪除。
+- **其他方式**：在 repo 裡執行 `./uninstall.sh`，會移除 App、登入項目、`heavy`、全機轉接、CLAUDE.md 區塊與 plugin。設定檔與歷史紀錄會保留，加 `--purge` 才刪除。
 
 ## Claude Code 整合
 
-同時跑重指令的主要來源是 agent，最常忘記包 `heavy` 的也是 agent。HeavyLock 提供五個等級讓你自己選，預設是 **L1 指引**。
+最常同時跑重指令、也最常忘記包 `heavy` 的是 agent。整合分成五個等級，預設是 L1。
 
-| 等級 | `AGENT_MODE` | 做法 | 沒包的重指令 | 權限 | 每次指令的成本 |
-|---|---|---|---|---|---|
-| **L0 關閉** | `off` | 什麼都不做，需要時自己用 `heavy` | 不處理 | 不變 | 無 |
-| **L1 指引** | `guide` | 提供指引：plugin 的 skill，以及／或 `~/.claude/CLAUDE.md` 裡一段有起訖標記的區塊 | 通常會包，偶爾會忘 | 不變 | 無（hook 不動作） |
-| **L2 事後提醒** | `nudge` | 沒包的重指令執行完後，提醒 Claude 下一次要包 | 會在閘門外跑一次，之後修正 | 不變 | 約 15 ms 的 hook，只有疑似重指令才觸發 |
-| **L3 自動包裝** | `wrap` | 執行前自動把指令改寫成 `heavy …` | 一定經過閘門 | 見下方說明 | 約 15 ms 的 hook |
-| **L4 強制** | `enforce` | 拒絕執行，並在理由裡附上應該改跑的完整指令 | 一定經過閘門 | 不變 | 約 15 ms 的 hook，加一次 agent 來回 |
-| 全機轉接 | （`heavy shim`） | `pnpm`、`jest`、`tsc` 等指令先經過轉接檔，重指令改走閘門 | 一定經過閘門，所有呼叫者都適用 | 不變 | 每次多一層轉接 |
+### 1. 選等級
 
-怎麼選：
+| 等級            | Claude 沒包 `heavy` 時                            | 代價                             |
+|-----------------|---------------------------------------------------|----------------------------------|
+| **L0 關閉**     | 不處理                                            | 無                               |
+| **L1 指引**     | 事先告訴 Claude 要包；通常會照做，偶爾會忘        | 無                               |
+| **L2 事後提醒** | 指令照常執行，跑完後提醒 Claude 下次要包          | 漏包的那次沒經過閘門             |
+| **L3 自動包裝** | 執行前自動改寫成 `heavy …`                        | 只在 bypass permissions 下生效   |
+| **L4 強制**     | 拒絕執行並附上正確寫法，Claude 會自己重跑         | 多一次來回                       |
 
-- **L1** 適合大部分人：完全沒有成本，但 agent 偶爾會忘記包。
-- **L2** 是最溫和的自動修正：不會擋任何指令，也不會改變 Claude 能執行什麼；代價是那個重指令會先在閘門外跑一次。
-- **L3** 適合用 `--dangerously-skip-permissions`（bypass permissions）跑 session 的人，最無感。Claude Code 只允許 hook 在「同時核准」的情況下改寫指令，而核准會跳過原本該出現的權限確認。所以 HeavyLock 只在本來就不會詢問權限的 session 裡改寫；其他 session 一律改用 L4 的做法，絕不替你多給任何權限。
-- **L4** 保證重指令一定經過閘門，而且完全不影響權限；代價是多一次「被拒絕、再重跑」的來回。
-- **全機轉接**：人、腳本和其他 agent（Codex、Cursor 等）都會被攔到，不只 Claude Code。影響範圍最大，誤判的可能也最大，開啟前請先看過分類規則。
+- 不確定就用 **L1**。
+- 想在漏包時被提醒、但不想擋任何指令：**L2**。
+- 要保證每個重指令都排隊：用 **L4**；如果平常都用 `--dangerously-skip-permissions` 跑 session，改用 **L3** 更順。
+- L2–L4 會在每個 Bash 指令前後多一次約 15 ms 的檢查，L0、L1 沒有。
 
-### 設定方式
+> **為什麼 L3 只在 bypass permissions 下生效**：Claude Code 只允許 hook 在「同時核准這個指令」時改寫它，而核准會跳過原本的權限確認。HeavyLock 不替你多給權限，所以只在本來就不會詢問權限的 session 裡改寫；其他 session 改用 L4 的做法。
 
-- **plugin**：內容包括：
-  - `heavylock` skill：說明什麼要包、什麼不要包。
-  - L2–L4 需要的 hook。
-  - `/heavylock:mode`、`/heavylock:status`、`/heavylock:setup` 三個指令。
+### 2. 依等級設定
 
-  在 Claude Code 裡安裝：
+| 等級  | CLAUDE.md 區塊 | Claude Code plugin |
+|-------|----------------|--------------------|
+| L0    | 不需要         | 不需要             |
+| L1    | 需要           | 可選               |
+| L2–L4 | 建議           | **必要**           |
 
-  ```
-  /plugin marketplace add fantasywind/heavylock
-  /plugin install heavylock@heavylock
-  ```
+- **CLAUDE.md 區塊**：寫進 `~/.claude/CLAUDE.md` 的一小段說明（有起訖標記，可完整移除），告訴 Claude 什麼要包、什麼不要包。每個 session 都會讀到。
+- **plugin**：提供 L2–L4 需要的 hook，另外附同樣內容的 skill，以及 `/heavylock:mode`、`/heavylock:status`、`/heavylock:setup` 指令。L0、L1 時 hook 會直接結束，一直裝著也沒影響。
 
-  在 L0 和 L1 時 hook 會立即結束，所以試用不同等級時可以一直裝著 plugin。
-- **CLAUDE.md 區塊**：寫在 `~/.claude/CLAUDE.md` 裡的一小段，有起訖標記，每個 session 都會載入，是 L1 最可靠的做法。可以在設定視窗加入或移除，也可以用 `install.sh --claude-md` 加入，`uninstall.sh` 會移除。
-- **切換等級**：以下任一方式都可以，下一個指令就生效，不需要重新啟動：
-  - `heavy mode nudge`
-  - `/heavylock:mode nudge`
-  - 設定視窗
-- **其他 agent**：把 [`share/claude-md-block.md`](share/claude-md-block.md) 的內容加進它們的指示檔（例如 `AGENTS.md`），或改用全機轉接。
+**方法 A：設定視窗**（任何安裝方式都適用）
+
+1. 點選單列的 HeavyLock →「設定…」。
+2. 選等級。
+3. 在「CLAUDE.md 區塊」按「加入」；等級需要 plugin 時，視窗會提示，按「Plugin」旁的「安裝」。
 
 <p align="center"><img src="docs/images/settings.zh-Hant.png" width="520" alt="設定"></p>
 
-### 什麼算重指令
+**方法 B：終端機**
+
+```bash
+heavy mode nudge     # 等級：off | guide | nudge | wrap | enforce
+
+# plugin（L2–L4 必要），也可以在 Claude Code 裡輸入 /plugin 安裝
+claude plugin marketplace add fantasywind/heavylock
+claude plugin install heavylock@heavylock
+```
+
+CLAUDE.md 區塊在終端機只能用原始碼安裝的 `./install.sh --claude-md` 加入；其他安裝方式請用設定視窗。從原始碼安裝也可以一次設定完：`./install.sh --mode nudge --plugin --claude-md`。
+
+之後換等級用 `heavy mode <等級>`、`/heavylock:mode <等級>` 或設定視窗都可以，下一個指令就生效，不用重開 session。
+
+**其他 agent**（Codex、Cursor 等）：把 [`share/claude-md-block.md`](share/claude-md-block.md) 的內容貼進它們的指示檔（例如 `AGENTS.md`），或改用下面的全機轉接。
+
+## 全機轉接
+
+和上面的等級無關、可以同時使用的另一種做法：不靠 Claude Code，直接在 `PATH` 上攔截 `pnpm`、`jest`、`tsc` 等工具。人、腳本和任何 agent 都會被攔到。一般指令（`pnpm dev`）直接執行原本的工具，重指令（`pnpm test`）改走閘門。
+
+```bash
+heavy shim install                    # npm npx pnpm yarn bun jest vitest tsc eslint playwright make cargo go gradle mvn xcodebuild
+heavy shim install pnpm vitest        # 也可以只選部分工具
+export PATH="$HOME/.local/share/heavylock/shims:$PATH"   # 加進 ~/.zshrc，放在其他 PATH 設定之前
+heavy shim uninstall
+```
+
+影響範圍最大，誤判的可能也最大，開啟前先用 `heavy classify` 確認常用指令的判斷結果。
+
+## 什麼算重指令
 
 hook 和全機轉接都依整行指令判斷：
 - **算重指令**：test、build、typecheck／`tsc`、lint、e2e、vitest、jest、playwright、cypress、pytest、`cargo build/test`、`go build/test`、`xcodebuild`、gradle、mvn、make、bazel，以及 `npm/pnpm/yarn/bun install`。
@@ -133,17 +157,6 @@ exclude pnpm[[:space:]]+test:smoke
 ```
 
 （以上是延伸正規表示式，比對整行指令；`exclude` 優先於 `include`。）
-
-### 全機轉接
-
-```bash
-heavy shim install                    # npm npx pnpm yarn bun jest vitest tsc eslint playwright make cargo go gradle mvn xcodebuild
-heavy shim install pnpm vitest        # 也可以只選部分工具
-export PATH="$HOME/.local/share/heavylock/shims:$PATH"   # 加進 ~/.zshrc，放在其他 PATH 設定之前
-heavy shim uninstall
-```
-
-一般指令（例如 `pnpm dev`）會直接執行原本的工具；重指令（例如 `pnpm test`）則經過閘門。
 
 ## 設定
 
