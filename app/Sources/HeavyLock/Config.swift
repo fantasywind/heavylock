@@ -85,5 +85,14 @@ enum AgentMode: String, CaseIterable, Identifiable {
         case .enforce: return L("mode.enforce")
         }
     }
+    var tagline: String {
+        switch self {
+        case .off: return L("tagline.off")
+        case .guide: return L("tagline.guide")
+        case .nudge: return L("tagline.nudge")
+        case .wrap: return L("tagline.wrap")
+        case .enforce: return L("tagline.enforce")
+        }
+    }
     var needsHooks: Bool { self == .nudge || self == .wrap || self == .enforce }
 }

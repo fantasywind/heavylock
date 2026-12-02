@@ -1,7 +1,29 @@
 /* Long texts are keyed; short labels fall back to their English key. */
-"mode.off" = "Claude Code is not told about heavy. Run it yourself.";
-"mode.guide" = "Claude Code gets instructions (CLAUDE.md block or plugin skill) and decides when to wrap. No hooks run; it can forget.";
-"mode.nudge" = "After a heavy command runs outside the gate, Claude Code is reminded to wrap it next time. Never blocks a command or changes permissions.";
-"mode.wrap" = "Heavy commands are wrapped automatically. Only in bypass-permissions sessions, because rewriting a command skips its permission prompt; elsewhere it acts like Enforce.";
-"mode.enforce" = "Heavy commands run outside the gate are refused with the exact command to re-run. Nothing slips through; costs one extra round trip.";
+"mode.off" = "HeavyLock leaves Claude Code alone. Use heavy yourself when you want to.";
+"mode.guide" = "Claude Code follows the instructions and decides when to wrap. No hooks run, so it can forget.";
+"mode.nudge" = "A heavy command that skips the gate still runs; afterwards Claude Code is reminded to wrap the next one. Never blocks a command or changes permissions.";
+"mode.wrap" = "Heavy commands are rewritten to heavy … before they run, so Claude Code does not have to remember.";
+"mode.enforce" = "A heavy command that skips the gate is refused with the exact fix, and Claude Code reruns it. Nothing slips through; costs one extra round trip.";
 "setup.intro" = "HeavyLock queues heavy commands (builds, tests, typechecks, installs) so parallel sessions don't overload the machine. Choose how much Claude Code should be guided; you can change it any time.";
+
+"What %@ needs" = "What %@ needs";
+"Claude Code plugin" = "Claude Code plugin";
+"Required" = "Required";
+"Recommended" = "Recommended";
+"Optional" = "Optional";
+"Not needed" = "Not needed";
+"tagline.off" = "Leave Claude Code alone";
+"tagline.guide" = "Tell Claude to use heavy";
+"tagline.nudge" = "Remind Claude after it forgets";
+"tagline.wrap" = "Add heavy automatically";
+"tagline.enforce" = "Refuse commands without heavy";
+"component.block" = "Instructions in ~/.claude/CLAUDE.md that every session reads.";
+"component.plugin" = "Runs the hooks for L2–L4, plus a skill and slash commands.";
+"component.plugin.noclaude" = "The claude command was not found. In Claude Code, run /plugin marketplace add fantasywind/heavylock, then /plugin install heavylock@heavylock.";
+"status.ready" = "Ready. Changes apply to the next command.";
+"status.off" = "Nothing to install.";
+"status.off.leftover" = "Installed components still tell Claude to use heavy. Remove them to stay out of the way completely.";
+"status.guide.missing" = "Add the CLAUDE.md block, or install the plugin, so Claude Code knows to use heavy.";
+"status.hooks.missing" = "Install the plugin. Without it this level does nothing.";
+"status.guide.either" = "Either one is enough. The CLAUDE.md block is the most reliable.";
+"status.wrap.note" = "Commands are rewritten only in bypass-permissions sessions. Other sessions get the L4 behaviour.";
