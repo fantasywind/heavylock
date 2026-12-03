@@ -13,6 +13,7 @@ heavy bash -c 'cd apps/web && pnpm build'
 ```
 
 <p align="center"><img src="docs/images/panel.png" width="440" alt="Menu bar panel"> <img src="docs/images/detail.png" width="460" alt="Per-job CPU and memory"></p>
+<p align="center"><img src="docs/images/usage.png" width="460" alt="Hover a project in the 24-hour usage for its timeline and top commands"></p>
 
 - **`heavy`**: the gate itself, a single bash script with no dependencies. It works on its own.
 - **HeavyLock.app**: a menu bar monitor. It shows running and queued jobs, CPU and memory history per job, and which projects used the most. It also has the settings window.
@@ -186,7 +187,7 @@ Other commands: `heavy status [--json]`, `heavy classify "<cmd>"`, `heavy versio
   - dash: free, but CPU or memory is holding new jobs back
 
   It turns orange when a job has waited over a minute and red after ten.
-- **Panel**: a status line saying why something waits, 30-minute machine charts, last-hour statistics, every running and queued job, and 24-hour usage per project. Usage shows core-hours, runs, average wait, and *missed* (heavy commands an agent ran outside the gate, from the L2/L4 hooks). Nothing moves on its own while the panel is open. Rows keep their place and only the numbers update.
+- **Panel**: a status line saying why something waits, 30-minute machine charts, last-hour statistics, every running and queued job, and 24-hour usage per project. Usage shows core-hours, runs, average wait, and *missed* (heavy commands an agent ran outside the gate, from the L2/L4 hooks). Hover a project for a 24-hour timeline of its jobs (queue time, failures, machine load) and its most frequent commands. Nothing moves on its own while the panel is open. Rows keep their place and only the numbers update.
 - **Detail**: hover a job to see its CPU and memory over its whole run.
 - **Cost**: it samples once a second through system APIs (no `ps` spawning). That uses about 1.5 % of one core, 0.1 % of a 16-core machine. History is kept in SQLite: per-job samples 3 days, machine samples 7 days, jobs and events 90 days.
 

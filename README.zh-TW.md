@@ -13,6 +13,7 @@ heavy bash -c 'cd apps/web && pnpm build'
 ```
 
 <p align="center"><img src="docs/images/panel.zh-Hant.png" width="440" alt="選單列面板"> <img src="docs/images/detail.png" width="460" alt="單一工作的 CPU 與記憶體"></p>
+<p align="center"><img src="docs/images/usage.zh-Hant.png" width="460" alt="將滑鼠移到近 24 小時用量的專案上，查看時間軸與常用指令"></p>
 
 - **`heavy`**：閘門本身，是一支沒有任何相依的 bash 腳本，可以單獨使用。
 - **HeavyLock.app**：選單列監控。顯示執行中和排隊中的工作、每個工作的 CPU 與記憶體曲線、各專案的用量，設定視窗也在這裡。
