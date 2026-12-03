@@ -274,12 +274,35 @@ final class RowView: FlippedView {
 /// Per-project usage over 24 hours: CPU core-hours bar, runs, average wait, missed
 final class UsageView: FlippedView {
     static let rows = 6
+    static let rowsTop: CGFloat = 26
     let usage: [Usage?]
-    init(_ usage: [Usage?]) {
+    /// Project whose detail is open or pending: its row stays highlighted
+    var highlighted: String? { didSet { if highlighted != oldValue { needsDisplay = true } } }
+    /// Pointer over a project row (project name and row index) or over an empty row (nil)
+    var onHover: ((UsageView, Usage?, Int) -> Void)?
+    var onLeave: (() -> Void)?
+    init(_ usage: [Usage?], highlighted: String? = nil) {
         self.usage = usage
-        super.init(frame: NSRect(x: 0, y: 0, width: Style.panelWidth, height: 26 + CGFloat(Self.rows) * 26 + 6))
+        self.highlighted = highlighted
+        super.init(frame: NSRect(x: 0, y: 0, width: Style.panelWidth, height: Self.rowsTop + CGFloat(Self.rows) * 26 + 6))
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    func rowRect(_ i: Int) -> NSRect { NSRect(x: 0, y: Self.rowsTop + CGFloat(i) * 26, width: bounds.width, height: 26) }
+    private func report(_ e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let i = Int(floor((p.y - Self.rowsTop) / 26))
+        guard i >= 0, i < usage.count else { onHover?(self, nil, -1); return }
+        onHover?(self, usage[i], i)
+    }
+    override func mouseEntered(with e: NSEvent) { report(e) }
+    override func mouseMoved(with e: NSEvent) { report(e) }
+    override func mouseExited(with e: NSEvent) { onLeave?() }
 
     override func draw(_ dirty: NSRect) {
         let P = Style.pad, W = bounds.width
@@ -293,9 +316,13 @@ final class UsageView: FlippedView {
         }
         let maxCore = max(usage.compactMap { $0?.core_hours }.max() ?? 1, 0.0001)
         let barX = P + 140, barW = xCpu - colCpu - barX - 6
-        var y: CGFloat = 26
+        var y: CGFloat = Self.rowsTop
         for slot in usage {
             guard let u = slot else { y += 26; continue }
+            if u.project == highlighted {
+                NSColor.labelColor.withAlphaComponent(0.08).setFill()
+                NSBezierPath(roundedRect: NSRect(x: 6, y: y + 1, width: W - 12, height: 24), xRadius: 5, yRadius: 5).fill()
+            }
             drawText(u.project, Style.font(12, .medium), .labelColor, x: P, y: y + 4, maxW: 134)
             let frac = CGFloat(u.core_hours / maxCore)
             NSColor.labelColor.withAlphaComponent(0.08).setFill()

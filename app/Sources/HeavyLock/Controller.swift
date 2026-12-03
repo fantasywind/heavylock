@@ -17,6 +17,13 @@ final class Controller: NSObject {
     var taskSlots: [Int?] = []
     var usageSlots: [String?] = []
     var iconState: [Int] = []
+    /// Project whose 24-hour detail is open or pending (the row stays highlighted)
+    var shownUsage: String?
+    weak var usageView: UsageView?
+    var usageTimer: DispatchWorkItem?
+    /// Last detail query, reused for 5 s so moving between rows does not hit the database every time
+    var usageCache: (detail: UsageDetail, at: Double)?
+    var lastUsageMs: Double = 0
 
     func start() {
         statusItem.button?.target = self
@@ -95,7 +102,11 @@ final class Controller: NSObject {
             views.append(r)
         }
         usageSlots = assign(usageSlots, s.usage.map(\.project), count: UsageView.rows)
-        views.append(UsageView(usageSlots.map { name in name.flatMap { n in s.usage.first { $0.project == n } } }))
+        let usageRows = UsageView(usageSlots.map { name in name.flatMap { n in s.usage.first { $0.project == n } } }, highlighted: shownUsage)
+        usageRows.onHover = { [weak self] view, u, i in self?.hoverUsage(view, u, i) }
+        usageRows.onLeave = { [weak self] in self?.leaveUsage() }
+        usageView = usageRows
+        views.append(usageRows)
         let footer = FooterView()
         footer.onOpenLogs = { [weak self] in NSWorkspace.shared.open(URL(fileURLWithPath: self?.sampler.state ?? home)) }
         footer.onSettings = { [weak self] in self?.close(); self?.onSettings?() }
@@ -115,7 +126,7 @@ final class Controller: NSObject {
         frame.origin.y = top - frame.height
         panel.setFrame(frame, display: true)
         body.frame.origin = .zero
-        if let key = hoveredKey {
+        if let key = hoveredKey, !key.hasPrefix("usage:") {
             if let t = s.wip.first(where: { $0.key == key }) { showDetail(t, anchorTop: detail.frame.maxY) }
             else { detail.orderOut(nil); hoveredKey = nil }
         }
@@ -147,16 +158,24 @@ final class Controller: NSObject {
         panel.orderOut(nil)
         detail.orderOut(nil)
         hoveredKey = nil
+        usageTimer?.cancel()
+        shownUsage = nil
         monitors.forEach { NSEvent.removeMonitor($0) }
         monitors.removeAll()
     }
 
     func hover(_ row: RowView, _ inside: Bool) {
         guard case .running(let t) = row.kind else {
-            if inside { detail.orderOut(nil); hoveredKey = nil }
+            if inside {
+                usageTimer?.cancel(); shownUsage = nil; usageView?.highlighted = nil
+                detail.orderOut(nil); hoveredKey = nil
+            }
             return
         }
         if inside {
+            usageTimer?.cancel()
+            shownUsage = nil
+            usageView?.highlighted = nil
             hoveredKey = t.key
             let rowTop = row.window?.convertToScreen(row.convert(row.bounds, to: nil)).maxY ?? panel.frame.maxY
             showDetail(t, anchorTop: rowTop + 8)
@@ -169,10 +188,79 @@ final class Controller: NSObject {
         }
     }
 
-    /// The detail panel opens on the left of the main panel (right only when there is no room), aligned with the hovered row
+    // MARK: 24-hour usage detail
+
+    /// Pointer over a usage row: open that project's detail after a short delay (same delay when switching rows)
+    func hoverUsage(_ view: UsageView, _ usage: Usage?, _ row: Int) {
+        guard let usage else {
+            usageTimer?.cancel(); closeUsage()
+            return
+        }
+        guard shownUsage != usage.project else { return }
+        if let key = hoveredKey, !key.hasPrefix("usage:") { detail.orderOut(nil); hoveredKey = nil }
+        usageTimer?.cancel()
+        shownUsage = usage.project
+        view.highlighted = usage.project
+        let rect = view.rowRect(row)
+        let anchorTop = view.window?.convertToScreen(view.convert(rect, to: nil)).maxY ?? panel.frame.maxY
+        let name = usage.project
+        let work = DispatchWorkItem { [weak self] in self?.openUsage(name, anchorTop: anchorTop + 8) }
+        usageTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    /// Pointer left the usage rows: keep the detail while the pointer is on it, close it otherwise
+    func leaveUsage() {
+        usageTimer?.cancel()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.closeUsageUnlessHovered() }
+    }
+
+    func closeUsageUnlessHovered() {
+        guard shownUsage != nil else { return }
+        let mouse = NSEvent.mouseLocation
+        let usageRect = usageView.flatMap { v in v.window?.convertToScreen(v.convert(v.bounds, to: nil)) } ?? .zero
+        if detail.isVisible && detail.frame.insetBy(dx: -4, dy: -4).contains(mouse) { return }
+        if usageRect.contains(mouse) { return }
+        closeUsage()
+    }
+
+    func closeUsage() {
+        guard shownUsage != nil else { return }
+        shownUsage = nil
+        usageView?.highlighted = nil
+        if hoveredKey?.hasPrefix("usage:") == true { detail.orderOut(nil); hoveredKey = nil }
+    }
+
+    /// Query (background, cached for 5 s) and show the detail of one project
+    func openUsage(_ name: String, anchorTop: CGFloat, completion: ((UsageDetail) -> Void)? = nil) {
+        let nowTs = Date().timeIntervalSince1970
+        let show: (UsageDetail) -> Void = { [weak self] d in
+            guard let self, self.shownUsage == name else { return }
+            self.hoveredKey = "usage:" + name
+            let v = UsageDetailView(d)
+            v.onExit = { [weak self] in self?.leaveUsage() }
+            self.present(v, anchorTop: anchorTop)
+            completion?(d)
+        }
+        if let c = usageCache, c.detail.project == name, nowTs - c.at < 5 { show(c.detail); return }
+        let ncpu = snap?.ncpu ?? 1
+        queue.async {
+            let d = self.sampler.usageDetail(project: name, now: nowTs, ncpu: ncpu, minSpan: UsageDetailView.minSpan)
+            DispatchQueue.main.async {
+                self.usageCache = (d, nowTs)
+                self.lastUsageMs = d.queryMs
+                show(d)
+            }
+        }
+    }
+
     func showDetail(_ t: Task, anchorTop: CGFloat) {
         guard let s = snap else { return }
-        let v = DetailView(t, now: s.now)
+        present(DetailView(t, now: s.now), anchorTop: anchorTop)
+    }
+
+    /// The detail panel opens on the left of the main panel (right only when there is no room), aligned with the hovered row
+    func present(_ v: FlippedView, anchorTop: CGFloat) {
         detail.contentView?.subviews.forEach { $0.removeFromSuperview() }
         detail.contentView?.addSubview(v)
         let screen = panel.screen?.visibleFrame ?? NSScreen.main!.visibleFrame

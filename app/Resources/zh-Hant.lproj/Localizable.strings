@@ -96,3 +96,15 @@
 "status.hooks.missing" = "需要安裝 plugin，這個等級才會生效。";
 "status.guide.either" = "兩者擇一即可，CLAUDE.md 區塊最穩定。";
 "status.wrap.note" = "只在 bypass permissions 的 session 改寫指令，其他 session 的做法同 L4。";
+
+"%.1f core-h" = "%.1f 核時";
+"%d runs" = "%d 次";
+"avg wait %@" = "平均等待 %@";
+"max %@" = "最長 %@";
+"%d failed" = "失敗 %d";
+"%@ start · wait %@ · run %@" = "%@ 開始 · 等待 %@ · 執行 %@";
+"peak %.1f cores · %@" = "峰值 %.1f 核 · %@";
+"failed" = "失敗";
+"interrupted" = "中斷";
+"running" = "執行中";
+"No runs in the last 24 hours" = "近 24 小時沒有執行紀錄";

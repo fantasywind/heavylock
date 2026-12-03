@@ -42,6 +42,14 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     for (name, ap) in [("dark", NSAppearance.Name.darkAqua), ("light", NSAppearance.Name.aqua)] {
         snapshotPNG(c.content(s), appearance: ap, to: dir.appendingPathComponent("main-\(name).png"))
         if let t = s.wip.first { snapshotPNG(DetailView(t, now: s.now), appearance: ap, to: dir.appendingPathComponent("detail-\(name).png")) }
+        if let u = s.usage.first {
+            let d = args.contains("--demo") ? Demo.usageDetail(u.project, now: s.now) : c.sampler.usageDetail(project: u.project, now: s.now, ncpu: s.ncpu, minSpan: UsageDetailView.minSpan)
+            snapshotPNG(UsageDetailView(d), appearance: ap, to: dir.appendingPathComponent("usage-\(name).png"))
+            // tooltip on the failed job with the longest run, or the longest job
+            let pick = d.jobs.indices.filter { d.jobs[$0].failed }.max { d.jobs[$0].end - d.jobs[$0].start < d.jobs[$1].end - d.jobs[$1].start }
+                ?? d.jobs.indices.max { d.jobs[$0].end - d.jobs[$0].start < d.jobs[$1].end - d.jobs[$1].start }
+            snapshotPNG(UsageDetailView(d, hovered: pick), appearance: ap, to: dir.appendingPathComponent("usage-tip-\(name).png"))
+        }
     }
     for (name, ap) in [("dark", NSAppearance.Name.darkAqua), ("light", NSAppearance.Name.aqua)] {
         let v = NSHostingView(rootView: SettingsView(model: SettingsModel(), firstRun: true))
@@ -83,7 +91,24 @@ if args.contains("--selftest") {
             print("detail", controller.detail.frame, "visible", controller.detail.isVisible)
         }
         print("screen", controller.panel.screen?.visibleFrame ?? .zero)
-        exit(0)
+        // 24-hour usage rows: open each project's detail, compare it with the row, print the query time
+        guard let snap = controller.snap, let uv = controller.usageView else { exit(0) }
+        func check(_ i: Int) {
+            guard i < snap.usage.count else { exit(0) }
+            let u = snap.usage[i]
+            controller.shownUsage = u.project
+            controller.usageCache = nil
+            controller.openUsage(u.project, anchorTop: controller.panel.frame.maxY) { d in
+                print(String(format: "usage %@: row core-h %.2f runs %d | detail core-h %.2f jobs %d groups %d lanes %d | %.1f ms",
+                             u.project, u.core_hours, u.runs, d.coreHours, d.jobs.count, d.groups.count,
+                             (d.lanes.max() ?? -1) + 1, controller.lastUsageMs))
+                print("   ", d.groups.map { "\($0.prefix)×\($0.runs)" }.joined(separator: ", "))
+                if i == 0 { print("usage detail", controller.detail.frame, "visible", controller.detail.isVisible, "view", uv.frame.size) }
+                check(i + 1)
+            }
+        }
+        check(0)
+        return
     }
 }
 app.run()

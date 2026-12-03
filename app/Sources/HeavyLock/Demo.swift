@@ -49,4 +49,50 @@ enum Demo {
                         machine: machine, stats: Stats(starts: 46, fails: 2, wait_median: 2, wait_max: 41),
                         wip: wip, queue: queue, usage: usage)
     }
+
+    /// Synthetic 24-hour detail for a demo project (seeded, so snapshots are stable)
+    static func usageDetail(_ project: String, now: Double = Date().timeIntervalSince1970) -> UsageDetail {
+        struct Tool { let cmd: String; let weight: Double; let dur: ClosedRange<Double>; let cores: ClosedRange<Double>; let gb: ClosedRange<Double> }
+        let tools = [
+            Tool(cmd: "git diff", weight: 30, dur: 0.4...2.5, cores: 0.3...0.9, gb: 0.05...0.15),
+            Tool(cmd: "prettier --check", weight: 15, dur: 2...9, cores: 0.8...2, gb: 0.1...0.3),
+            Tool(cmd: "pnpm lint", weight: 10, dur: 10...55, cores: 2...4, gb: 0.5...1.2),
+            Tool(cmd: "tsc --noEmit", weight: 12, dur: 14...80, cores: 1...2, gb: 1...2.6),
+            Tool(cmd: "pnpm test", weight: 14, dur: 25...260, cores: 4...9, gb: 1...3.2),
+            Tool(cmd: "pnpm build", weight: 6, dur: 60...420, cores: 3...7, gb: 2...5.2),
+            Tool(cmd: "pnpm install", weight: 5, dur: 8...150, cores: 1...3, gb: 0.4...1.1),
+        ]
+        let seed = project.unicodeScalars.reduce(UInt64(7)) { $0 &* 31 &+ UInt64($1.value) }
+        var state = seed
+        func rnd() -> Double {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Double(state >> 33) / Double(1 << 31)
+        }
+        let count = 90 + Int(seed % 120)
+        let centers = (0..<10).map { _ in (at: 1800 + rnd() * 83000, spread: 600 + rnd() * 3600) }
+        let total = tools.map(\.weight).reduce(0, +)
+        let jobs: [UsageJob] = (0..<count).map { _ in
+            let c = centers[Int(rnd() * Double(centers.count))]
+            let start = min(now - 60, max(now - 86400 + 60, now - 86400 + c.at + (rnd() + rnd() + rnd() - 1.5) * c.spread))
+            var pick = rnd() * total
+            let tool = tools.first { t in pick -= t.weight; return pick < 0 } ?? tools[0]
+            let dur = tool.dur.lowerBound + pow(rnd(), 2) * (tool.dur.upperBound - tool.dur.lowerBound)
+            let q = rnd()
+            let wait = q < 0.7 ? rnd() * 2 : q < 0.92 ? 2 + rnd() * 38 : q < 0.98 ? 40 + rnd() * 160 : 300 + rnd() * 600
+            let x = rnd()
+            let rc = x < 0.065 ? 1 : x < 0.09 ? 130 : x < 0.1 ? 143 : 0
+            let avg = tool.cores.lowerBound + rnd() * (tool.cores.upperBound - tool.cores.lowerBound)
+            let suffix = tool.cmd.hasPrefix("pnpm") && rnd() < 0.3 ? " --filter " + ["web", "api", "ui"][Int(rnd() * 3)] : ""
+            return UsageJob(start: start, end: start + dur, wait: wait, rc: rc, running: false, cmd: tool.cmd + suffix,
+                            peakCpu: avg * (1.25 + rnd() * 0.8) * 100, peakRss: (tool.gb.lowerBound + rnd() * (tool.gb.upperBound - tool.gb.lowerBound)) * 1024 * 1024,
+                            coreHours: avg * dur / 3600)
+        }
+        let start = now - 86400
+        let load = jobs.reduce(into: [Double](repeating: 0, count: UsageDetail.buckets)) { acc, j in
+            let b = min(UsageDetail.buckets - 1, max(0, Int((j.start - start) / 900)))
+            acc[b] += j.coreHours * 3600 / 900
+        }
+        let machine = load.map { min(1, 0.04 + $0 / 16 * 2.2) }
+        return .make(project: project, now: now, jobs: jobs, machine: machine, minSpan: UsageDetailView.minSpan)
+    }
 }
