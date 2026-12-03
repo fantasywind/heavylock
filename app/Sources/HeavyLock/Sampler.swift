@@ -458,7 +458,7 @@ final class Sampler {
         }
     }
 
-    private func baseProject(_ name: String) -> String {
+    func baseProject(_ name: String) -> String {
         name.replacingOccurrences(of: #" \(.*\)$"#, with: "", options: .regularExpression)
     }
 
