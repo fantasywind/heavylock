@@ -8,7 +8,7 @@ cask "heavylock" do
   homepage "https://github.com/fantasywind/heavylock"
 
   auto_updates true
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "HeavyLock.app"
   binary "#{appdir}/HeavyLock.app/Contents/Resources/bin/heavy"
