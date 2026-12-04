@@ -79,7 +79,6 @@ final class UsageDetailView: FlippedView {
             return
         }
         drawTimeline()
-        drawText(LF("%d cores", Int(detail.axisMax.rounded())), Style.font(9), .tertiaryLabelColor, x: P + tw, y: timelineY - 12, align: .right)
         drawTicks()
         drawGroups(width: W)
         if let h = hovered, h < detail.jobs.count { drawTooltip(h) } else if let b = hoveredBucket { drawBucketTooltip(b) }
@@ -109,28 +108,17 @@ final class UsageDetailView: FlippedView {
         ctx.saveGState()
         NSBezierPath(roundedRect: area, xRadius: 4, yRadius: 4).addClip()
         let bw = W / CGFloat(UsageDetail.buckets)
-        let scale = H / CGFloat(max(detail.axisMax, 0.001))
-        // this project's average cores per 15 minutes
-        NSColor.gray.withAlphaComponent(0.4).setFill()
-        for (i, v) in detail.cores.enumerated() where v > 0 {
-            let h = max(1, scale * CGFloat(v))
-            NSRect(x: P + CGFloat(i) * bw + 0.5, y: timelineY + H - h, width: bw - 1, height: h).fill()
+        // this project's average cores per 15 minutes, scaled to its own busiest bucket
+        let peak = CGFloat(detail.cores.max() ?? 0)
+        NSColor.labelColor.withAlphaComponent(0.07).setFill()
+        for (i, v) in detail.cores.enumerated() where v > 0 && peak > 0 {
+            let h = max(1, H * CGFloat(v) / peak)
+            NSRect(x: P + CGFloat(i) * bw, y: timelineY + H - h, width: bw + 0.5, height: h).fill()
         }
-        if hoveredBucket != nil, let b = hoveredBucket {
-            NSColor.labelColor.withAlphaComponent(0.08).setFill()
+        if let b = hoveredBucket {
+            NSColor.labelColor.withAlphaComponent(0.06).setFill()
             NSRect(x: P + CGFloat(b) * bw, y: timelineY, width: bw, height: H).fill()
         }
-        // whole machine on the same scale, as a thin stepped line
-        let line = NSBezierPath()
-        for (i, v) in detail.machine.enumerated() {
-            let y = timelineY + H - min(H, scale * CGFloat(v)) - 0.5
-            let x0 = P + CGFloat(i) * bw
-            if i == 0 { line.move(to: NSPoint(x: x0, y: y)) } else { line.line(to: NSPoint(x: x0, y: y)) }
-            line.line(to: NSPoint(x: x0 + bw, y: y))
-        }
-        line.lineWidth = 1
-        NSColor.labelColor.withAlphaComponent(0.3).setStroke()
-        line.stroke()
         NSColor.labelColor.withAlphaComponent(0.06).setFill()
         for k in 1...3 { NSRect(x: P + W * CGFloat(k) / 4, y: timelineY, width: 1, height: H).fill() }
         let pps = W / CGFloat(UsageDetail.window)
@@ -229,10 +217,9 @@ final class UsageDetailView: FlippedView {
         let lines = [
             (range, NSColor.white),
             (LF("project avg %.1f cores", d.cores[b]), NSColor.white.withAlphaComponent(0.7)),
-            (LF("machine avg %.1f / %d cores", d.machine[b], d.ncpu), NSColor.white.withAlphaComponent(0.7)),
             (LF("%d runs started", d.jobCount(bucket: b)), NSColor.white.withAlphaComponent(0.7)),
         ]
-        let boxW: CGFloat = 190, boxH: CGFloat = 8 + 16 * 4 + 8
+        let boxW: CGFloat = 190, boxH: CGFloat = 8 + 16 * 3 + 8
         let mid = Self.pad + (CGFloat(b) + 0.5) * bw
         let x = Self.pad + min(max(mid - Self.pad - boxW / 2, 0), Self.timelineW - boxW)
         let y = timelineY + Self.timelineH + 12

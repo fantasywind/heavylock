@@ -109,7 +109,5 @@
 "running" = "執行中";
 "No runs in the last 24 hours" = "近 24 小時沒有執行紀錄";
 
-"%d cores" = "%d 核";
 "project avg %.1f cores" = "此專案平均 %.1f 核";
-"machine avg %.1f / %d cores" = "整機平均 %.1f / %d 核";
 "%d runs started" = "啟動 %d 次";
