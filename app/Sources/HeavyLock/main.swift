@@ -1,6 +1,6 @@
 // HeavyLock: menu bar monitor for the `heavy` gate.
 //   HeavyLock                       run in the menu bar
-//   HeavyLock --snapshot <dir> [--demo] [--queued]   render the panels to PNG files and exit
+//   HeavyLock --snapshot <dir> [--demo] [--queued] [--memory]   render the panels to PNG files and exit
 //   HeavyLock --selftest            open the panel, hover the first job, print window frames and exit
 //   HeavyLock --register-login | --unregister-login   toggle launch at login (install / uninstall scripts)
 // SPDX-License-Identifier: MIT
@@ -32,7 +32,7 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     let c = Controller()
     let s: Snapshot
     if args.contains("--demo") {
-        s = Demo.snapshot(queued: args.contains("--queued"))
+        s = Demo.snapshot(queued: args.contains("--queued"), memory: args.contains("--memory"))
     } else {
         _ = c.sampler.tick()
         Thread.sleep(forTimeInterval: 1)

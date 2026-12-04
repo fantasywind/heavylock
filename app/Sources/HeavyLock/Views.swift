@@ -118,6 +118,12 @@ final class SummaryView: FlippedView {
         self.snap = snap
         super.init(frame: .zero)
         frame.size = NSSize(width: Style.panelWidth, height: Self.height(snap))
+        if let hog = snap.memHog {
+            // hover the status line or the memory chart for the culprit
+            let tip = LF("Largest memory user: %@", hog) as NSString
+            addToolTip(NSRect(x: 0, y: 0, width: Style.panelWidth, height: Style.pad + 26), owner: tip, userData: nil)
+            addToolTip(NSRect(x: 0, y: Style.pad + 26 + 36, width: Style.panelWidth, height: 36), owner: tip, userData: nil)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 

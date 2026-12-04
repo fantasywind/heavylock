@@ -31,6 +31,8 @@ struct Snapshot {
     let level: String
     let title: String
     let detail: String
+    /// largest memory user while memory is the reason ("fseventsd 11.6 GB"), nil otherwise
+    let memHog: String?
     let warn: Bool
     let oldest_wait: Double
     let warm_cores: Double

@@ -318,7 +318,7 @@ final class Sampler {
         if let b = hostBusy() { busyEMA = busyEMA.map { $0 * 0.6 + b * 0.4 } ?? b }
         let busy = busyEMA ?? 0
         let free = Double(sysctlInt("kern.memorystatus_level") ?? 100)
-        let pressure = sysctlInt("kern.memorystatus_vm_pressure_level") ?? 1
+        let pressure = Int(ProcessInfo.processInfo.environment["HEAVY_TEST_PRESSURE"] ?? "") ?? sysctlInt("kern.memorystatus_vm_pressure_level") ?? 1
 
         var children: [Int32: [Int32]] = [:]
         for (pid, p) in procs { children[p.ppid, default: []].append(pid) }
@@ -500,6 +500,35 @@ final class Sampler {
         return history.filter { $0[0] < first } + ring
     }
 
+    // MARK: Memory culprit
+
+    private var hogCache: (text: String?, at: Double)?
+
+    /// Largest resident process as "name 11.6 GB". Spawns ps (it sees other users' processes, which proc_pidinfo does not),
+    /// so it runs only while memory is a reason to wait and at most every 10 seconds.
+    private func memoryHog(_ now: Double) -> String? {
+        if let c = hogCache, now - c.at < 10 { return c.text }
+        var best: (kb: Double, name: String)?
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/ps")
+        p.arguments = ["-axo", "rss=,comm="]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        if (try? p.run()) != nil {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            for line in (String(data: data, encoding: .utf8) ?? "").split(separator: "\n") {
+                let t = line.drop { $0 == " " }
+                guard let sp = t.firstIndex(of: " "), let kb = Double(t[..<sp]), kb > (best?.kb ?? 0) else { continue }
+                best = (kb, (String(t[sp...]).trimmingCharacters(in: .whitespaces) as NSString).lastPathComponent)
+            }
+        }
+        let text = best.map { "\($0.name) \(fmtMem($0.kb))" }
+        hogCache = (text, now)
+        return text
+    }
+
     // MARK: Snapshot
 
     private func snapshot(_ now: Double, busy: Double, free: Double, pressure: Int,
@@ -513,7 +542,10 @@ final class Sampler {
             (free < Double(minFree), L("Low memory")),
             (pressure > 1, L("Memory pressure")),
         ].filter(\.0).map(\.1)
-        let joinedReasons = reasons.joined(separator: L(", "))
+        // only a memory reason makes it worth looking for the culprit
+        let memory = free < Double(minFree) || pressure > 1
+        let memHog = memory ? memoryHog(now) : nil
+        let joinedReasons = reasons.joined(separator: L(", ")) + (memHog.map { LF(" · %@", $0) } ?? "")
         let oldest = queue.map { now - $0.since }.max() ?? 0
         let (level, title, detail): (String, String, String)
         if !queue.isEmpty {
@@ -532,7 +564,7 @@ final class Sampler {
                  samples: downsample(joined(taskHistory[e.key] ?? [], taskRing[e.key] ?? [])))
         }
         return Snapshot(now: now, ncpu: ncpu, busy: busy, free: free, limit: limit, cap: cap, min_free: minFree,
-                        level: level, title: title, detail: detail, warn: !reasons.isEmpty && !queue.isEmpty, oldest_wait: oldest,
+                        level: level, title: title, detail: detail, memHog: memHog, warn: !reasons.isEmpty && !queue.isEmpty, oldest_wait: oldest,
                         warm_cores: warm, warm_secs: Double(cfg.warmSecs), warm_per_job: Double(cfg.warmCores),
                         machine: downsample(joined(machineHistory, machineRing)), stats: cachedStats, wip: tasks,
                         queue: queue.map { Waiting(pid: $0.pid, project: projectOf($0.cwd), cmd: $0.cmd, cwd: $0.cwd, since: $0.since) },

@@ -111,3 +111,5 @@
 
 "project avg %.1f cores" = "此專案平均 %.1f 核";
 "%d runs started" = "啟動 %d 次";
+"Largest memory user: %@" = "記憶體用量最大：%@";
+" · %@" = " · %@";

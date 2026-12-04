@@ -27,3 +27,6 @@
 "status.hooks.missing" = "Install the plugin. Without it this level does nothing.";
 "status.guide.either" = "Either one is enough. The CLAUDE.md block is the most reliable.";
 "status.wrap.note" = "Commands are rewritten only in bypass-permissions sessions. Other sessions get the L4 behaviour.";
+
+"Largest memory user: %@" = "Largest memory user: %@";
+" · %@" = " · %@";

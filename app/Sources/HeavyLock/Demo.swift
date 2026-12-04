@@ -3,7 +3,7 @@
 import Foundation
 
 enum Demo {
-    static func snapshot(now: Double = Date().timeIntervalSince1970, queued: Bool = false) -> Snapshot {
+    static func snapshot(now: Double = Date().timeIntervalSince1970, queued: Bool = false, memory: Bool = false) -> Snapshot {
         func wave(_ t: Double, _ base: Double, _ amp: Double, _ period: Double, _ phase: Double = 0) -> Double {
             base + amp * sin((t + phase) / period * 2 * .pi) + amp * 0.35 * sin((t + phase) / (period / 3.7) * 2 * .pi)
         }
@@ -44,7 +44,8 @@ enum Demo {
         return Snapshot(now: now, ncpu: 16, busy: busy, free: 61, limit: 12, cap: 8, min_free: 25,
                         level: queued ? "queued" : "ok",
                         title: queued ? L("Queued") : L("Ready"),
-                        detail: queued ? L("CPU busy") : LF("%.1f cores free", 12 - busy),
+                        detail: memory ? L("Memory pressure") + LF(" · %@", "fseventsd 11.6 GB") : queued ? L("CPU busy") : LF("%.1f cores free", 12 - busy),
+                        memHog: memory ? "fseventsd 11.6 GB" : nil,
                         warn: queued, oldest_wait: queued ? 42 : 0, warm_cores: 0, warm_secs: 10, warm_per_job: 2,
                         machine: machine, stats: Stats(starts: 46, fails: 2, wait_median: 2, wait_max: 41),
                         wip: wip, queue: queue, usage: usage)
