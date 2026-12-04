@@ -127,6 +127,25 @@ out="$(input default "$heavy_cmd" | "$HEAVY" hook pre)"
 check "wrap falls back to deny where it would skip a permission prompt" '[[ "$out" == *\"deny\"* ]]'
 check "hook decisions are logged" '[[ $(grep -c $'"'"'\thook'"'"' "$HEAVY_HOME/heavy.log") -ge 4 ]]'
 
+echo "status"
+fresh status
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_TEST_PRESSURE=1 HEAVY_TEST_FREE=90 HEAVY_TEST_SWAP="8.5 9.2"
+check "status prints no reason when nothing is queued" '[[ "$("$HEAVY" status)" != *waiting* && "$("$HEAVY" status --json)" == *"\"blocked_by\":[]"* ]]'
+"$HEAVY" sleep 6 & a=$!
+sleep 0.5
+HEAVY_TEST_PRESSURE=2 "$HEAVY" true & b=$!
+sleep 1.5
+out="$(HEAVY_TEST_PRESSURE=2 "$HEAVY" status)"
+check "status explains memory pressure with swap" '[[ "$out" == *"waiting: memory pressure (level 2), swap 8.5/9.2 GB"* ]]' "$out"
+out="$(HEAVY_TEST_PRESSURE=2 "$HEAVY" status --json)"
+check "status --json lists blocked_by codes" '[[ "$out" == *"\"blocked_by\":[\"memory-pressure\"]"* ]] && printf "%s" "$out" | /usr/bin/plutil -convert xml1 -o /dev/null -' "$out"
+out="$(HEAVY_TEST_FREE=10 HEAVY_TEST_BUSY=999 HEAVY_MAX=1 "$HEAVY" status --json)"
+check "status --json lists every blocking rule" '[[ "$out" == *"\"blocked_by\":[\"max-jobs\",\"cpu\",\"low-memory\"]"* ]]' "$out"
+out="$("$HEAVY" status)"
+check "status prints no reason when the head is about to start" '[[ "$out" != *waiting* ]]' "$out"
+kill -TERM "$b"; wait "$b" 2>/dev/null
+wait "$a"
+
 echo "mode"
 fresh mode
 "$HEAVY" mode nudge >/dev/null

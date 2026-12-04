@@ -93,6 +93,39 @@ cpu_busy() {
   ps -A -o %cpu= | awk '{s+=$1} END {printf "%.1f", s/100}'
 }
 
+mem_free() {
+  if [[ -n "${HEAVY_TEST_FREE:-}" ]]; then echo "$HEAVY_TEST_FREE"; return; fi
+  sysctl -n kern.memorystatus_level 2>/dev/null || echo 100
+}
+
+mem_pressure() {
+  if [[ -n "${HEAVY_TEST_PRESSURE:-}" ]]; then echo "$HEAVY_TEST_PRESSURE"; return; fi
+  sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1
+}
+
+# prints "<used> <total>" swap in GB, or nothing when unknown
+swap_gb() {
+  if [[ -n "${HEAVY_TEST_SWAP:-}" ]]; then echo "$HEAVY_TEST_SWAP"; return; fi
+  sysctl -n vm.swapusage 2>/dev/null | awk '{ for (i = 1; i < NF; i++) { if ($i == "total") t = $(i + 2); if ($i == "used") u = $(i + 2) } }
+    function mb(x) { v = x + 0; if (x ~ /G$/) return v * 1024; if (x ~ /K$/) return v / 1024; return v }
+    END { if (t != "") printf "%.1f %.1f", mb(u) / 1024, mb(t) / 1024 }'
+}
+
+# The admission rule, shared by the gate and `heavy status`. Sets G_HOLD G_YOUNG G_BUSY G_FREE G_PRES,
+# G_BLOCK (space separated codes: max-jobs cpu low-memory memory-pressure) and G_ADMIT (1 = the head may start).
+gate_state() {
+  read -r G_HOLD G_YOUNG <<<"$(count_holders)"
+  G_BUSY="$(cpu_busy)"; G_FREE="$(mem_free)"; G_PRES="$(mem_pressure)"
+  G_BLOCK=""
+  (( G_HOLD >= MAX )) && G_BLOCK="max-jobs"
+  awk -v b="$G_BUSY" -v w="$((G_YOUNG * WARM_CORES))" -v lim="$((NCPU - RESERVE))" 'BEGIN { exit !(b + w <= lim) }' || G_BLOCK="$G_BLOCK cpu"
+  (( G_FREE >= MIN_FREE )) || G_BLOCK="$G_BLOCK low-memory"
+  (( G_PRES <= 1 )) || G_BLOCK="$G_BLOCK memory-pressure"
+  G_BLOCK="${G_BLOCK# }"
+  G_ADMIT=0
+  if (( G_HOLD < MAX )) && { (( G_HOLD < MIN )) || [[ -z "$G_BLOCK" ]]; }; then G_ADMIT=1; fi
+}
+
 # prints "<running> <warming>", removing entries whose owner died
 count_holders() {
   local n=0 young=0 d p age now
@@ -206,7 +239,7 @@ hook() {
 # ---------- status ----------
 
 status() {
-  local json=0 d p cmd since q first=1
+  local json=0 d p cmd since q first=1 queued=0
   [[ "${1:-}" == "--json" ]] && json=1
   local now; now=$(date +%s)
   if (( json )); then printf '{"version":"%s","ncpu":%s,"max":%s,"running":[' "$HEAVY_VERSION" "$NCPU" "$MAX"; fi
@@ -224,6 +257,7 @@ status() {
   if (( json )); then printf '],"queued":['; first=1; fi
   for q in $(ls "$QDIR" 2>/dev/null | sort); do
     p="$((10#${q#*-}))"; alive "$p" || continue
+    queued=$((queued + 1))
     if (( json )); then
       (( first )) || printf ','; first=0
       printf '{"pid":%s,"since":%s}' "$p" "${q%%-*}"
@@ -231,7 +265,31 @@ status() {
       printf 'queued   %6ss  pid %s\n' "$(( now - ${q%%-*} ))" "$p"
     fi
   done
-  (( json )) && printf ']}\n'
+  local codes="" why=""
+  if (( queued > 0 )); then
+    gate_state
+    (( G_ADMIT )) || codes="$G_BLOCK"
+  fi
+  if (( json )); then
+    local c; first=1; printf '],"blocked_by":['
+    for c in $codes; do (( first )) || printf ','; first=0; printf '"%s"' "$c"; done
+    printf ']}\n'
+  elif [[ -n "$codes" ]]; then
+    local c sw
+    for c in $codes; do
+      case "$c" in
+        max-jobs) c="at the concurrency limit ($G_HOLD/$MAX running)" ;;
+        cpu) c="CPU busy ($G_BUSY of $((NCPU - RESERVE)) usable cores)" ;;
+        low-memory) c="low memory ($G_FREE% available, need $MIN_FREE%)" ;;
+        memory-pressure)
+          c="memory pressure (level $G_PRES)"
+          sw="$(swap_gb)"
+          [[ -n "$sw" ]] && c="$c, swap ${sw% *}/${sw#* } GB" ;;
+      esac
+      why="${why:+$why; }$c"
+    done
+    echo "waiting: $why"
+  fi
   return 0
 }
 
@@ -343,25 +401,16 @@ trap 'cleanup; exit 143' TERM
 
 while :; do
   if [[ "$(queue_head)" == "${ticket##*/}" ]]; then
-    read -r h young <<<"$(count_holders)"
-    if (( h < MAX )); then
-      busy="$(cpu_busy)"
-      free="$(sysctl -n kern.memorystatus_level 2>/dev/null || echo 100)"
-      pres="$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1)"
-      ok=0
-      if (( h < MIN )); then
-        ok=1; why="min"
-      elif (( free >= MIN_FREE )) && (( pres <= 1 )) &&
-        awk -v b="$busy" -v w="$((young * WARM_CORES))" -v lim="$((NCPU - RESERVE))" 'BEGIN { exit !(b + w <= lim) }'; then
-        ok=1; why="load"
+    gate_state
+    h="$G_HOLD"; young="$G_YOUNG"; busy="$G_BUSY"; free="$G_FREE"
+    ok="$G_ADMIT"
+  if (( ok )); then if (( h < MIN )); then why="min"; else why="load"; fi; fi
+    if (( ok )) && mkdir "$holder" 2>/dev/null; then
+      echo "$me" >"$holder/pid"
+      printf '%s :: %s\n' "$PWD" "$*" >"$holder/cmd"
+      rm -f "$ticket"
+      break
       fi
-      if (( ok )) && mkdir "$holder" 2>/dev/null; then
-        echo "$me" >"$holder/pid"
-        printf '%s :: %s\n' "$PWD" "$*" >"$holder/cmd"
-        rm -f "$ticket"
-        break
-      fi
-    fi
   fi
   sleep "$POLL"
 done
