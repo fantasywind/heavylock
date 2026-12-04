@@ -49,6 +49,8 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             let pick = d.jobs.indices.filter { d.jobs[$0].failed }.max { d.jobs[$0].end - d.jobs[$0].start < d.jobs[$1].end - d.jobs[$1].start }
                 ?? d.jobs.indices.max { d.jobs[$0].end - d.jobs[$0].start < d.jobs[$1].end - d.jobs[$1].start }
             snapshotPNG(UsageDetailView(d, hovered: pick), appearance: ap, to: dir.appendingPathComponent("usage-tip-\(name).png"))
+            let busiest = d.cores.indices.max { d.cores[$0] < d.cores[$1] } ?? 0
+            snapshotPNG(UsageDetailView(d, hoveredBucket: busiest), appearance: ap, to: dir.appendingPathComponent("usage-bucket-\(name).png"))
         }
     }
     for (name, ap) in [("dark", NSAppearance.Name.darkAqua), ("light", NSAppearance.Name.aqua)] {

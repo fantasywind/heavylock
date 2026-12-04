@@ -35,7 +35,10 @@ struct UsageDetail {
     let now: Double
     let jobs: [UsageJob]        // sorted by start
     let lanes: [Int]            // swim lane of each job
-    let machine: [Double]       // 96 buckets of 15 minutes, 0...1 of the machine's cores
+    let cores: [Double]         // 96 buckets of 15 minutes: this project's average CPU use, in cores
+    let machine: [Double]       // same buckets: the whole machine's average busy cores
+    let ncpu: Int
+    let axisMax: Double         // shared vertical scale of `cores` and `machine`, in cores
     let groups: [CmdGroup]
     let coreHours: Double
     let peakRss: Double
@@ -43,9 +46,14 @@ struct UsageDetail {
     let maxWait: Double
     var queryMs: Double = 0
 
+    /// Index of the 15-minute bucket containing time `t`
+    func bucket(of t: Double) -> Int { min(Self.buckets - 1, max(0, Int((t - (now - Self.window)) / 900))) }
+    /// Number of jobs started inside bucket `b`
+    func jobCount(bucket b: Int) -> Int { jobs.filter { bucket(of: $0.start) == b }.count }
+
     /// Derive lanes, groups and totals from raw jobs. `minSpan` is the shortest drawn segment in seconds, so
     /// segments that are drawn at least that wide never overlap inside a lane.
-    static func make(project: String, now: Double, jobs raw: [UsageJob], machine: [Double], minSpan: Double) -> UsageDetail {
+    static func make(project: String, now: Double, jobs raw: [UsageJob], cores: [Double], machine: [Double], ncpu: Int, minSpan: Double) -> UsageDetail {
         let jobs = raw.sorted { $0.start < $1.start }
         let lanes = jobs.reduce(into: (ends: [Double](), out: [Int]())) { acc, j in
             let visualEnd = max(j.end, j.start + minSpan)
@@ -63,7 +71,9 @@ struct UsageDetail {
                      avgDuration: js.map { $0.end - $0.start }.reduce(0, +) / Double(js.count), fails: js.filter(\.failed).count)
         }.sorted { ($0.runs, $0.coreHours) != ($1.runs, $1.coreHours) ? ($0.runs, $0.coreHours) > ($1.runs, $1.coreHours) : $0.prefix < $1.prefix }
         let waits = jobs.map(\.wait)
-        return UsageDetail(project: project, now: now, jobs: jobs, lanes: lanes, machine: machine, groups: Array(groups.prefix(5)),
+        let peak = max(cores.max() ?? 0, machine.max() ?? 0)
+        let axisMax = niceMax(peak, peak > 16 ? 4 : (peak > 8 ? 2 : 1))
+        return UsageDetail(project: project, now: now, jobs: jobs, lanes: lanes, cores: cores, machine: machine, ncpu: ncpu, axisMax: axisMax, groups: Array(groups.prefix(5)),
                            coreHours: jobs.map(\.coreHours).reduce(0, +), peakRss: jobs.map(\.peakRss).max() ?? 0,
                            avgWait: waits.isEmpty ? 0 : waits.reduce(0, +) / Double(waits.count), maxWait: waits.max() ?? 0)
     }
@@ -123,7 +133,7 @@ extension Sampler {
     /// Reads stats.db only; call on the sampler's queue.
     func usageDetail(project: String, now: Double, ncpu: Int, minSpan: Double) -> UsageDetail {
         let t0 = CFAbsoluteTimeGetCurrent()
-        guard let db else { return .make(project: project, now: now, jobs: [], machine: [], minSpan: minSpan) }
+        guard let db else { return .make(project: project, now: now, jobs: [], cores: [], machine: [], ncpu: ncpu, minSpan: minSpan) }
         let day = now - UsageDetail.window
         let tasks = db.rows("SELECT key, pid, started, ended, project, cmd FROM tasks WHERE ended >= ? OR ended IS NULL", [day])
             .filter { baseProject($0[4] as? String ?? "") == project }
@@ -131,12 +141,17 @@ extension Sampler {
         let marks = Array(repeating: "?", count: rawNames.count).joined(separator: ",")
         // CPU and memory per task inside the window, same sum as the usage row (5 s samples)
         let statRows: [[Any?]] = rawNames.isEmpty ? [] : db.rows(
-            "SELECT s.key, SUM(s.cpu), MAX(s.cpu), MAX(s.rss) FROM samples s JOIN tasks t ON t.key = s.key WHERE s.ts >= ? AND t.project IN (\(marks)) GROUP BY s.key",
-            [day] + rawNames.sorted())
-        let stat: [String: (cpuSum: Double, cpuMax: Double, rss: Double)] = Dictionary(
-            uniqueKeysWithValues: statRows.compactMap { r in
-                (r[0] as? String).map { ($0, (r[1] as? Double ?? 0, r[2] as? Double ?? 0, r[3] as? Double ?? 0)) }
-            })
+            "SELECT s.key, CAST((s.ts - ?) / 900 AS INTEGER), SUM(s.cpu), MAX(s.cpu), MAX(s.rss) FROM samples s JOIN tasks t ON t.key = s.key WHERE s.ts >= ? AND t.project IN (\(marks)) GROUP BY s.key, 2",
+            [day, day] + rawNames.sorted())
+        let stat: [String: (cpuSum: Double, cpuMax: Double, rss: Double)] = statRows.reduce(into: [:]) { acc, r in
+            guard let key = r[0] as? String else { return }
+            let p = acc[key] ?? (0, 0, 0)
+            acc[key] = (p.cpuSum + (r[2] as? Double ?? 0), max(p.cpuMax, r[3] as? Double ?? 0), max(p.rss, r[4] as? Double ?? 0))
+        }
+        // This project's CPU per bucket: sum of 5 s samples (cpu % of one core) over 900 s
+        let used: [Int: Double] = statRows.reduce(into: [:]) { acc, r in
+            if let b = r[1] as? Double { acc[Int(b), default: 0] += r[2] as? Double ?? 0 }
+        }
         // Start / end events carry wait and rc and also cover jobs shorter than one 5 s sample, which have no task row.
         // The usage row counts start events by working directory, so jobs are built from them (same definition);
         // a task pairs with its start event by pid and a timestamp within 10 s.
@@ -174,8 +189,9 @@ extension Sampler {
         let load: [Int: Double] = Dictionary(uniqueKeysWithValues: loadRows.compactMap { r in
             (r[0] as? Double).map { (Int($0), r[1] as? Double ?? 0) }
         })
-        let machine = (0..<UsageDetail.buckets).map { min(1, max(0, (load[$0] ?? 0) / Double(max(ncpu, 1)))) }
-        var d = UsageDetail.make(project: project, now: now, jobs: jobs, machine: machine, minSpan: minSpan)
+        let machine = (0..<UsageDetail.buckets).map { max(0, load[$0] ?? 0) }
+        let cores = (0..<UsageDetail.buckets).map { (used[$0] ?? 0) / 100 * 5 / 900 }
+        var d = UsageDetail.make(project: project, now: now, jobs: jobs, cores: cores, machine: machine, ncpu: ncpu, minSpan: minSpan)
         d.queryMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
         return d
     }

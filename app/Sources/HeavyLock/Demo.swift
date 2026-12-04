@@ -88,11 +88,17 @@ enum Demo {
                             coreHours: avg * dur / 3600)
         }
         let start = now - 86400
-        let load = jobs.reduce(into: [Double](repeating: 0, count: UsageDetail.buckets)) { acc, j in
-            let b = min(UsageDetail.buckets - 1, max(0, Int((j.start - start) / 900)))
-            acc[b] += j.coreHours * 3600 / 900
+        // this project's average cores per bucket: each job spreads its core-seconds over the buckets it touches
+        let cores = jobs.reduce(into: [Double](repeating: 0, count: UsageDetail.buckets)) { acc, j in
+            let first = max(0, Int((j.start - start) / 900)), last = min(UsageDetail.buckets - 1, Int((j.end - start) / 900))
+            guard first <= last else { return }
+            for b in first...last {
+                let lo = max(j.start, start + Double(b) * 900), hi = min(j.end, start + Double(b + 1) * 900)
+                acc[b] += max(0, hi - lo) * (j.coreHours * 3600 / max(j.end - j.start, 1)) / 900 * 2.5
+            }
         }
-        let machine = load.map { min(1, 0.04 + $0 / 16 * 2.2) }
-        return .make(project: project, now: now, jobs: jobs, machine: machine, minSpan: UsageDetailView.minSpan)
+        // other work on the machine: a slow wave plus this project's own load
+        let machine = cores.enumerated().map { i, c in max(c, min(15, c + 0.6 + 1.3 * (1 + sin(Double(i) / 9 + Double(seed % 7))) + 0.5 * (1 + sin(Double(i) * 1.7)))) }
+        return .make(project: project, now: now, jobs: jobs, cores: cores, machine: machine, ncpu: 16, minSpan: UsageDetailView.minSpan)
     }
 }

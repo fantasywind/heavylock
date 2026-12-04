@@ -14,15 +14,18 @@ final class UsageDetailView: FlippedView {
 
     let detail: UsageDetail
     var hovered: Int? { didSet { if hovered != oldValue { needsDisplay = true } } }
+    /// 15-minute bucket under the pointer when no job segment is near it
+    var hoveredBucket: Int? { didSet { if hoveredBucket != oldValue { needsDisplay = true } } }
     var onExit: (() -> Void)?
 
     private let top: CGFloat = 14
     private var timelineY: CGFloat { top + 17 + 4 + 14 + 12 }
     private var rowsY: CGFloat { timelineY + Self.timelineH + 3 + 14 + 14 }
 
-    init(_ detail: UsageDetail, hovered: Int? = nil) {
+    init(_ detail: UsageDetail, hovered: Int? = nil, hoveredBucket: Int? = nil) {
         self.detail = detail
         self.hovered = hovered
+        self.hoveredBucket = hoveredBucket
         let rows = max(detail.groups.count, 1)
         super.init(frame: NSRect(x: 0, y: 0, width: Style.detailWidth, height: 0))
         frame.size.height = rowsY + CGFloat(rows) * Self.rowH + 16
@@ -55,8 +58,15 @@ final class UsageDetailView: FlippedView {
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
-    override func mouseMoved(with e: NSEvent) { hovered = job(at: convert(e.locationInWindow, from: nil)) }
-    override func mouseExited(with e: NSEvent) { hovered = nil; onExit?() }
+    override func mouseMoved(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        hovered = job(at: p)
+        let inside = p.x >= Self.pad && p.x <= Self.pad + Self.timelineW && p.y >= timelineY && p.y <= timelineY + Self.timelineH
+        hoveredBucket = hovered == nil && inside
+            ? min(UsageDetail.buckets - 1, max(0, Int((p.x - Self.pad) / (Self.timelineW / CGFloat(UsageDetail.buckets)))))
+            : nil
+    }
+    override func mouseExited(with e: NSEvent) { hovered = nil; hoveredBucket = nil; onExit?() }
 
     // MARK: Drawing
 
@@ -69,9 +79,10 @@ final class UsageDetailView: FlippedView {
             return
         }
         drawTimeline()
+        drawText(LF("%d cores", Int(detail.axisMax.rounded())), Style.font(9), .tertiaryLabelColor, x: P + tw, y: timelineY - 12, align: .right)
         drawTicks()
         drawGroups(width: W)
-        if let h = hovered, h < detail.jobs.count { drawTooltip(h) }
+        if let h = hovered, h < detail.jobs.count { drawTooltip(h) } else if let b = hoveredBucket { drawBucketTooltip(b) }
     }
 
     private func drawSummary(x: CGFloat, y: CGFloat, maxW: CGFloat) {
@@ -98,11 +109,28 @@ final class UsageDetailView: FlippedView {
         ctx.saveGState()
         NSBezierPath(roundedRect: area, xRadius: 4, yRadius: 4).addClip()
         let bw = W / CGFloat(UsageDetail.buckets)
-        NSColor.labelColor.withAlphaComponent(0.07).setFill()
-        for (i, v) in detail.machine.enumerated() where v > 0 {
-            let h = max(1, H * CGFloat(v))
-            NSRect(x: P + CGFloat(i) * bw, y: timelineY + H - h, width: bw + 0.5, height: h).fill()
+        let scale = H / CGFloat(max(detail.axisMax, 0.001))
+        // this project's average cores per 15 minutes
+        NSColor.gray.withAlphaComponent(0.4).setFill()
+        for (i, v) in detail.cores.enumerated() where v > 0 {
+            let h = max(1, scale * CGFloat(v))
+            NSRect(x: P + CGFloat(i) * bw + 0.5, y: timelineY + H - h, width: bw - 1, height: h).fill()
         }
+        if hoveredBucket != nil, let b = hoveredBucket {
+            NSColor.labelColor.withAlphaComponent(0.08).setFill()
+            NSRect(x: P + CGFloat(b) * bw, y: timelineY, width: bw, height: H).fill()
+        }
+        // whole machine on the same scale, as a thin stepped line
+        let line = NSBezierPath()
+        for (i, v) in detail.machine.enumerated() {
+            let y = timelineY + H - min(H, scale * CGFloat(v)) - 0.5
+            let x0 = P + CGFloat(i) * bw
+            if i == 0 { line.move(to: NSPoint(x: x0, y: y)) } else { line.line(to: NSPoint(x: x0, y: y)) }
+            line.line(to: NSPoint(x: x0 + bw, y: y))
+        }
+        line.lineWidth = 1
+        NSColor.labelColor.withAlphaComponent(0.3).setStroke()
+        line.stroke()
         NSColor.labelColor.withAlphaComponent(0.06).setFill()
         for k in 1...3 { NSRect(x: P + W * CGFloat(k) / 4, y: timelineY, width: 1, height: H).fill() }
         let pps = W / CGFloat(UsageDetail.window)
@@ -190,6 +218,32 @@ final class UsageDetailView: FlippedView {
         for (text, color) in [(line1, dim), (line2, dim), (rcLine.0, rcLine.1)] {
             drawText(text, Style.font(11), color, x: x + 10, y: ly, maxW: inner)
             ly += 16
+        }
+    }
+
+    private func drawBucketTooltip(_ b: Int) {
+        let d = detail, bw = Self.timelineW / CGFloat(UsageDetail.buckets)
+        let clock = DateFormatter(); clock.dateFormat = "HH:mm"
+        let t0 = d.now - UsageDetail.window + Double(b) * 900
+        let range = clock.string(from: Date(timeIntervalSince1970: t0)) + "–" + clock.string(from: Date(timeIntervalSince1970: t0 + 900))
+        let lines = [
+            (range, NSColor.white),
+            (LF("project avg %.1f cores", d.cores[b]), NSColor.white.withAlphaComponent(0.7)),
+            (LF("machine avg %.1f / %d cores", d.machine[b], d.ncpu), NSColor.white.withAlphaComponent(0.7)),
+            (LF("%d runs started", d.jobCount(bucket: b)), NSColor.white.withAlphaComponent(0.7)),
+        ]
+        let boxW: CGFloat = 190, boxH: CGFloat = 8 + 16 * 4 + 8
+        let mid = Self.pad + (CGFloat(b) + 0.5) * bw
+        let x = Self.pad + min(max(mid - Self.pad - boxW / 2, 0), Self.timelineW - boxW)
+        let y = timelineY + Self.timelineH + 12
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow(); shadow.shadowColor = NSColor.black.withAlphaComponent(0.25); shadow.shadowBlurRadius = 9; shadow.shadowOffset = NSSize(width: 0, height: -3)
+        shadow.set()
+        NSColor(srgbRed: 40 / 255, green: 40 / 255, blue: 42 / 255, alpha: 0.96).setFill()
+        NSBezierPath(roundedRect: NSRect(x: x, y: y, width: boxW, height: boxH), xRadius: 8, yRadius: 8).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        for (i, l) in lines.enumerated() {
+            drawText(l.0, i == 0 ? Style.mono(11) : Style.font(11), l.1, x: x + 10, y: y + 8 + CGFloat(i) * 16, maxW: boxW - 20)
         }
     }
 }
