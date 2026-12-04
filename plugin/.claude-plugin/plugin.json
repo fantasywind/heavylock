@@ -1,6 +1,6 @@
 {
   "name": "heavylock",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Queue heavy commands through the machine-wide `heavy` gate. Skill for when to wrap, hooks for the Nudge / Auto-wrap / Enforce levels, and /heavylock commands.",
   "author": { "name": "fantasywind" },
   "homepage": "https://github.com/fantasywind/heavylock",
