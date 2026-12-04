@@ -176,6 +176,8 @@ exclude pnpm[[:space:]]+test:smoke
 | `RULES` | `~/.config/heavylock/rules` | 額外的分類規則 |
 | `SHIM_DIR` | `~/.local/share/heavylock/shims` | `heavy shim` 放轉接檔的位置 |
 
+`heavy status` 列出執行中與排隊中的工作；有工作在排隊時會多一行等待原因，例如 `waiting: memory pressure (level 2), swap 8.5/9.2 GB`。加上 `--json` 時，`blocked_by` 以固定代號列出原因：`max-jobs`、`cpu`、`low-memory`、`memory-pressure`（沒有被擋住時為空陣列）。
+
 其他指令：`heavy status [--json]`、`heavy classify "<指令>"`、`heavy version`。
 
 ## 選單列 App
@@ -188,7 +190,7 @@ exclude pnpm[[:space:]]+test:smoke
 
   有工作等超過 1 分鐘時圖示變橘色，超過 10 分鐘變紅色。
 - **面板**：
-  - 狀態列：說明現在為什麼要等。
+  - 狀態列：說明現在為什麼要等（原因是記憶體時，會一併標出用量最大的程序，例如 `記憶體壓力偏高 · fseventsd 11.6 GB`）。
   - 整機的 30 分鐘曲線和最近 1 小時的統計。
   - 所有執行中和排隊中的工作。
   - 各專案的 24 小時用量：CPU 核時、次數、平均等待，以及「漏包」，也就是 agent 沒經過閘門就跑的重指令次數，由 L2／L4 的 hook 記錄。滑鼠移到專案上會顯示 24 小時時間軸：工作段（等待、失敗）疊在此專案每 15 分鐘平均核數的淡色柱狀圖上；下方列出最常用的指令。
