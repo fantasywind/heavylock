@@ -212,4 +212,69 @@ final class IPCClientTests: XCTestCase {
             XCTAssertEqual(error, .timedOut(afterMs: 300))
         }
     }
+
+    // MARK: - Server identity
+
+    private struct Verdict: IPCServerVerifier {
+        let trusted: Bool
+        func isTrusted(auditToken: Data?) -> Bool { trusted && auditToken != nil }
+    }
+
+    func testAServerTheVerifierRefusesNeverSeesARequest() async throws {
+        let received = Counter()
+        let server = try start { connection in
+            if connection.readLine() != nil { received.bump() }
+        }
+        let ipc = IPCClient(
+            socketPath: server.socketPath, clientName: "tests", timeoutMs: 1_500,
+            serverVerifier: Verdict(trusted: false)
+        )
+        do {
+            _ = try await ipc.hello()
+            XCTFail("a refused server must not answer")
+        } catch let error as IPCError {
+            XCTAssertEqual(error, .unavailable(.untrustedServer))
+        }
+        usleep(200_000)
+        XCTAssertEqual(received.value, 0)
+    }
+
+    func testATrustedServerIsServedAndTheKernelNamedIt() async throws {
+        let server = try start(fixtureResponder())
+        let ipc = IPCClient(socketPath: server.socketPath, clientName: "tests", timeoutMs: 3_000, serverVerifier: Verdict(trusted: true))
+        let hello = try await ipc.hello()
+        XCTAssertEqual(hello.tool, "lilas")
+    }
+
+    func testASwappedInServerFailsTheRealCodeSignatureCheck() async throws {
+        // The test process is not the gate: a program that took over the
+        // socket path is turned away by the real Security check.
+        let server = try start(fixtureResponder())
+        let ipc = IPCClient(
+            socketPath: server.socketPath, clientName: "tests", timeoutMs: 1_500,
+            serverVerifier: SecCodeServerVerifier(identifier: "com.lilas.ipc-gate", allowAdHoc: true)
+        )
+        do {
+            _ = try await ipc.hello()
+            XCTFail("an impostor must be refused")
+        } catch let error as IPCError {
+            XCTAssertEqual(error, .unavailable(.untrustedServer))
+        }
+    }
+
+    func testTheVerifierTrustsNobodyWithoutATeamOrTheAdHocSwitch() {
+        XCTAssertNil(SecCodeServerVerifier(identifier: "com.lilas.ipc-gate").requirement)
+        XCTAssertNil(SecCodeServerVerifier(identifier: "bad id", allowAdHoc: true).requirement)
+        XCTAssertNil(SecCodeServerVerifier(identifier: "a.b", teamId: #"X" or "1"="1"#).requirement)
+        XCTAssertTrue(SecCodeServerVerifier(identifier: "a.b", teamId: "ABCDE12345").requirement?.hasPrefix("anchor apple generic") == true)
+        XCTAssertFalse(SecCodeServerVerifier(identifier: "a.b").isTrusted(auditToken: Data(repeating: 1, count: 32)))
+        XCTAssertFalse(SecCodeServerVerifier(identifier: "a.b", allowAdHoc: true).isTrusted(auditToken: nil))
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func bump() { lock.withLock { count += 1 } }
 }

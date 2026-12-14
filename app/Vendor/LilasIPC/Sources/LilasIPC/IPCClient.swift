@@ -36,6 +36,8 @@ public final class IPCClient: @unchecked Sendable {
     public let timeoutMs: Int
     public let maxLineBytes: Int
     public let uid: uid_t
+    /// When set, every connection is checked against it before any byte is sent.
+    public let serverVerifier: IPCServerVerifier?
 
     private let lock = NSLock()
     private var compatibility: IPCCompatibility?
@@ -47,7 +49,8 @@ public final class IPCClient: @unchecked Sendable {
         clientVersion: String? = nil,
         timeoutMs: Int = IPCClient.defaultTimeoutMs,
         maxLineBytes: Int = IPCClient.defaultMaxLineBytes,
-        uid: uid_t = getuid()
+        uid: uid_t = getuid(),
+        serverVerifier: IPCServerVerifier? = nil
     ) {
         self.socketPath = socketPath
         self.clientName = clientName
@@ -55,6 +58,7 @@ public final class IPCClient: @unchecked Sendable {
         self.timeoutMs = timeoutMs
         self.maxLineBytes = maxLineBytes
         self.uid = uid
+        self.serverVerifier = serverVerifier
     }
 
     // MARK: - Methods
@@ -128,9 +132,9 @@ public final class IPCClient: @unchecked Sendable {
         let line = try Self.encode(
             IPCRequest(id: id, method: IPCProtocol.Method.subscribe, params: SubscribeParams(types: types, minSeverity: minSeverity))
         )
-        let (path, uid, maxLine, timeout) = (socketPath, self.uid, maxLineBytes, timeoutMs)
+        let (path, uid, maxLine, timeout, verifier) = (socketPath, self.uid, maxLineBytes, timeoutMs, serverVerifier)
         let (connection, ack): (SocketConnection, SubscribeResult) = try await Self.blocking {
-            let connection = try SocketConnection(path: path, uid: uid, maxLineBytes: maxLine, timeoutMs: timeout)
+            let connection = try SocketConnection(path: path, uid: uid, maxLineBytes: maxLine, timeoutMs: timeout, serverVerifier: verifier)
             do {
                 try connection.send(line, timeoutMs: timeout)
                 let result: SubscribeResult = try Self.awaitResult(
@@ -191,9 +195,9 @@ public final class IPCClient: @unchecked Sendable {
     ) async throws -> Payload {
         let id = allocateId()
         let line = try Self.encode(IPCRequest(id: id, method: method, params: params))
-        let (path, uid, maxLine, timeout) = (socketPath, self.uid, maxLineBytes, timeoutMs)
+        let (path, uid, maxLine, timeout, verifier) = (socketPath, self.uid, maxLineBytes, timeoutMs, serverVerifier)
         return try await Self.blocking {
-            let connection = try SocketConnection(path: path, uid: uid, maxLineBytes: maxLine, timeoutMs: timeout)
+            let connection = try SocketConnection(path: path, uid: uid, maxLineBytes: maxLine, timeoutMs: timeout, serverVerifier: verifier)
             defer { connection.close() }
             try connection.send(line, timeoutMs: timeout)
             return try Self.awaitResult(on: connection, id: id, timeoutMs: timeout, readLevel: readLevel)

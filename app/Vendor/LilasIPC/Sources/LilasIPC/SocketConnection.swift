@@ -25,9 +25,14 @@ final class SocketConnection: @unchecked Sendable {
     private var closed = false
 
     /// Security-checks the path, then connects.
-    init(path: String, uid: uid_t, maxLineBytes: Int, timeoutMs: Int) throws {
+    init(path: String, uid: uid_t, maxLineBytes: Int, timeoutMs: Int, serverVerifier: IPCServerVerifier? = nil) throws {
         try SocketSecurity.check(path: path, uid: uid)
         fd = try Self.connect(path: path, deadline: Deadline(milliseconds: timeoutMs))
+        if let serverVerifier, !serverVerifier.isTrusted(auditToken: PeerToken.read(fd: fd)) {
+            Darwin.close(fd)
+            closed = true
+            throw IPCError.unavailable(.untrustedServer)
+        }
         buffer = NdjsonLineBuffer(maxLineBytes: maxLineBytes)
     }
 

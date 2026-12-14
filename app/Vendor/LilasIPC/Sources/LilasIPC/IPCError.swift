@@ -15,6 +15,9 @@ public enum IPCUnavailableReason: Equatable, Sendable {
     case refused
     case connectTimedOut
     case connectFailed(errno: Int32)
+    /// Something answered, but its code is not the server the client expects
+    /// (see `IPCServerVerifier`); nothing was sent to it.
+    case untrustedServer
 }
 
 public enum IPCError: Error, Equatable, Sendable {
