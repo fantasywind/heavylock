@@ -12,11 +12,11 @@ import SQLite3
 
 // MARK: - SQLite
 
-final class DB {
+public final class DB {
     private var h: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init?(_ path: String) {
+    public init?(_ path: String) {
         let fresh = !FileManager.default.fileExists(atPath: path)
         guard sqlite3_open_v2(path, &h, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else { return nil }
         sqlite3_busy_timeout(h, 3000)
@@ -26,7 +26,7 @@ final class DB {
     }
     deinit { sqlite3_close(h) }
 
-    func exec(_ sql: String) { sqlite3_exec(h, sql, nil, nil, nil) }
+    public func exec(_ sql: String) { sqlite3_exec(h, sql, nil, nil, nil) }
 
     private func prepare(_ sql: String, _ args: [Any?]) -> OpaquePointer? {
         var st: OpaquePointer?
@@ -43,14 +43,14 @@ final class DB {
         return st
     }
 
-    func run(_ sql: String, _ args: [Any?] = []) {
+    public func run(_ sql: String, _ args: [Any?] = []) {
         guard let st = prepare(sql, args) else { return }
         sqlite3_step(st)
         sqlite3_finalize(st)
     }
 
     /// numeric columns as Double, text as String, NULL as nil
-    func rows(_ sql: String, _ args: [Any?] = []) -> [[Any?]] {
+    public func rows(_ sql: String, _ args: [Any?] = []) -> [[Any?]] {
         guard let st = prepare(sql, args) else { return [] }
         defer { sqlite3_finalize(st) }
         var out: [[Any?]] = []
@@ -66,33 +66,33 @@ final class DB {
         return out
     }
 
-    func meta(_ k: String) -> String? { rows("SELECT v FROM meta WHERE k=?", [k]).first?.first as? String }
-    func setMeta(_ k: String, _ v: String) {
+    public func meta(_ k: String) -> String? { rows("SELECT v FROM meta WHERE k=?", [k]).first?.first as? String }
+    public func setMeta(_ k: String, _ v: String) {
         run("INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [k, v])
     }
 }
 
 // MARK: - Helpers
 
-func regexGroups(_ pattern: String, _ s: String, options: NSRegularExpression.Options = []) -> [String?]? {
+public func regexGroups(_ pattern: String, _ s: String, options: NSRegularExpression.Options = []) -> [String?]? {
     guard let re = try? NSRegularExpression(pattern: pattern, options: options),
           let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
     return (0..<m.numberOfRanges).map { i in Range(m.range(at: i), in: s).map { String(s[$0]) } }
 }
 
-func sysctlInt(_ name: String) -> Int? {
+public func sysctlInt(_ name: String) -> Int? {
     var v: Int32 = 0
     var size = MemoryLayout<Int32>.size
     return sysctlbyname(name, &v, &size, nil, 0) == 0 ? Int(v) : nil
 }
 
-func median(_ xs: [Double]) -> Double? {
+public func median(_ xs: [Double]) -> Double? {
     guard !xs.isEmpty else { return nil }
     let s = xs.sorted()
     return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
 }
 
-func downsample(_ points: [[Double]], _ n: Int = 300) -> [[Double]] {
+public func downsample(_ points: [[Double]], _ n: Int = 300) -> [[Double]] {
     guard points.count > n, let t0 = points.first?[0], let t1 = points.last?[0] else { return points }
     let span = max(t1 - t0, 1)
     var buckets: [Int: [Double]] = [:]
@@ -118,15 +118,19 @@ struct Entry {
     var key: String { "\(pid)-\(Int(since))" }
 }
 
-final class Sampler {
-    private(set) var cfg = HeavyConfig.load()
+public final class Sampler {
+    /// Off while heavyd is the sampler: the instance still reads live data but writes nothing to stats.db.
+    public var persists = true
+    /// seconds between database writes (tests shorten it)
+    var persistInterval: Double = 5
+    public private(set) var cfg = HeavyConfig.load()
     private var cfgMtime: Double = 0
-    var state: String { cfg.state }
+    public var state: String { cfg.state }
     var holdDir: String { state + "/holders" }
     var queueDir: String { state + "/queue" }
     var logPath: String { state + "/heavy.log" }
-    let db: DB?
-    var ncpu: Int { cfg.ncpu }
+    public let db: DB?
+    public var ncpu: Int { cfg.ncpu }
 
     private let nsPerTick: Double = {
         var tb = mach_timebase_info_data_t()
@@ -153,7 +157,7 @@ final class Sampler {
     private var machineHistory: [[Double]] = []
     private var taskHistory: [String: [[Double]]] = [:]
 
-    init() {
+    public init() {
         let st = HeavyConfig.load().state
         try? FileManager.default.createDirectory(atPath: st, withIntermediateDirectories: true)
         db = DB(st + "/stats.db")
@@ -249,7 +253,7 @@ final class Sampler {
     }
 
     /// Reload the config file when it changes.
-    func reloadConfig() {
+    public func reloadConfig() {
         let mtime = (try? FileManager.default.attributesOfItem(atPath: HeavyConfig.path)[.modificationDate] as? Date)??.timeIntervalSince1970 ?? 0
         if mtime != cfgMtime { cfgMtime = mtime; cfg = HeavyConfig.load() }
     }
@@ -266,7 +270,7 @@ final class Sampler {
 
     /// Project label for a working directory: the git repository name (plus worktree), a Claude Code job name,
     /// or the folder name.
-    func projectOf(_ cwd: String) -> String {
+    public func projectOf(_ cwd: String) -> String {
         if let cached = projectCache[cwd] { return cached }
         let name = resolveProject(cwd)
         projectCache[cwd] = name
@@ -296,9 +300,15 @@ final class Sampler {
         return leaf.isEmpty ? cwd : leaf
     }
 
+    /// Forget the previous sample, for when sampling resumes after another process took over.
+    public func resetBaseline() {
+        prevCpu = [:]; prevWall = 0; prevHost = []; busyEMA = nil
+        acc = [:]; machineAcc = (0, 0)
+    }
+
     // MARK: One sample
 
-    func tick() -> Snapshot {
+    public func tick() -> Snapshot {
         let now = Date().timeIntervalSince1970
         reloadConfig()
         let procs = processes()
@@ -371,8 +381,15 @@ final class Sampler {
             acc[e.key] = (e, (a?.sumCpu ?? 0) + e.cpu, (a?.n ?? 0) + 1, max(a?.maxRss ?? 0, e.rss))
         }
         machineAcc = (machineAcc.sum + busy, machineAcc.n + 1)
-        if now - lastPersist >= 5 {
-            persist(now, wip: wip, free: free, queueCount: queue.count)
+        if now - lastPersist >= persistInterval {
+            if persists {
+                persist(now, wip: wip, free: free, queueCount: queue.count)
+            } else if let db {
+                lastPersist = now
+                acc = [:]
+                machineAcc = (0, 0)
+                refreshCache(db, now, liveKeys: wip.map(\.key))
+            }
         }
 
         return snapshot(now, busy: busy, free: free, pressure: pressure, wip: wip, queue: queue)
@@ -458,7 +475,7 @@ final class Sampler {
         }
     }
 
-    func baseProject(_ name: String) -> String {
+    public func baseProject(_ name: String) -> String {
         name.replacingOccurrences(of: #" \(.*\)$"#, with: "", options: .regularExpression)
     }
 

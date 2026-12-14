@@ -1,6 +1,7 @@
 // Status item, panel lifecycle and hover handling.
 // SPDX-License-Identifier: MIT
 import AppKit
+import HeavyCore
 
 final class Controller: NSObject {
     let statusItem = NSStatusBar.system.statusItem(withLength: 40)
@@ -11,6 +12,8 @@ final class Controller: NSObject {
     var monitors: [Any] = []
     let queue = DispatchQueue(label: "heavylock.data")
     let sampler = Sampler()
+    /// Only touched on `queue`
+    private var daemonSampling = false
     var onSettings: (() -> Void)?
     /// While the panel is open every row keeps its place: jobs are keyed by pid (a queued and a running
     /// heavy share the same pid), usage rows by project name
@@ -38,7 +41,15 @@ final class Controller: NSObject {
 
     func refresh() {
         queue.async {
-            let s = self.sampler.tick()
+            // one sampler at a time: while heavyd runs, show its snapshot and leave stats.db to it
+            let s: Snapshot
+            if let fromDaemon = DaemonLink.snapshot(state: self.sampler.state) {
+                s = fromDaemon
+                self.daemonSampling = true
+            } else {
+                if self.daemonSampling { self.sampler.resetBaseline(); self.daemonSampling = false }
+                s = self.sampler.tick()
+            }
             DispatchQueue.main.async { self.apply(s) }
         }
     }

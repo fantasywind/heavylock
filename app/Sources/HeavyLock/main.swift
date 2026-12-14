@@ -4,6 +4,7 @@
 //   HeavyLock --selftest            open the panel, hover the first job, print window frames and exit
 //   HeavyLock --register-login | --unregister-login   toggle launch at login (install / uninstall scripts)
 // SPDX-License-Identifier: MIT
+import HeavyCore
 import AppKit
 import SwiftUI
 

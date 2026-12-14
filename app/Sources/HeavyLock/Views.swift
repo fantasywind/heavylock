@@ -1,5 +1,6 @@
 // Menu bar icon, panel sections and the per-job detail panel, drawn with AppKit.
 // SPDX-License-Identifier: MIT
+import HeavyCore
 import AppKit
 
 enum Style {

@@ -1,5 +1,6 @@
 // Synthetic data for screenshots and CI snapshot tests (no real projects or paths).
 // SPDX-License-Identifier: MIT
+import HeavyCore
 import Foundation
 
 enum Demo {

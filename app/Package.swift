@@ -8,14 +8,30 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
     ],
     targets: [
+        // Sampler, config and snapshot model shared by the app and the headless daemon
+        .target(
+            name: "HeavyCore",
+            path: "Sources/HeavyCore",
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
+        .executableTarget(
+            name: "heavyd",
+            dependencies: ["HeavyCore"],
+            path: "Sources/heavyd"
+        ),
         .executableTarget(
             name: "HeavyLock",
-            dependencies: [.product(name: "Sparkle", package: "Sparkle")],
+            dependencies: ["HeavyCore", .product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/HeavyLock",
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
             ]
+        ),
+        .testTarget(
+            name: "HeavyCoreTests",
+            dependencies: ["HeavyCore"],
+            path: "Tests/HeavyCoreTests"
         ),
     ]
 )

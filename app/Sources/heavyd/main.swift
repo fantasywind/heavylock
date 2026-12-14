@@ -1,0 +1,55 @@
+// heavyd: headless sampler for the `heavy` gate. Does what HeavyLock.app's sampler does (one sample per second,
+// 5-second aggregates into <state>/stats.db) and publishes each snapshot for the app to display.
+//   heavyd              sample until terminated; the state directory follows HEAVY_HOME / the config file
+//   heavyd --once       take two samples one second apart, publish, exit (used by tests)
+//   heavyd --version
+// SPDX-License-Identifier: MIT
+import Darwin
+import Dispatch
+import Foundation
+import HeavyCore
+
+let heavydVersion = "0.2.3"
+let args = CommandLine.arguments
+if args.contains("--version") { print("heavyd \(heavydVersion)"); exit(0) }
+
+let sampler = Sampler()
+let state = sampler.state
+
+guard let lockFd = DaemonLink.acquireLock(state: state) else {
+    FileHandle.standardError.write(Data("heavyd: another heavyd already samples \(state)\n".utf8))
+    exit(75)
+}
+_ = lockFd
+
+func sampleOnce() {
+    do { try DaemonLink.publish(state: state, snapshot: sampler.tick(), version: heavydVersion) }
+    catch { FileHandle.standardError.write(Data("heavyd: cannot write snapshot: \(error.localizedDescription)\n".utf8)) }
+}
+
+if args.contains("--once") {
+    sampleOnce()
+    Thread.sleep(forTimeInterval: 1)
+    sampleOnce()
+    DaemonLink.retire(state: state)
+    exit(0)
+}
+
+func shutdown() -> Never {
+    DaemonLink.retire(state: state)
+    exit(0)
+}
+for sig in [SIGTERM, SIGINT] { signal(sig, SIG_IGN) }
+let signalSources = [SIGTERM, SIGINT].map { sig -> DispatchSourceSignal in
+    let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    source.setEventHandler { shutdown() }
+    source.resume()
+    return source
+}
+_ = signalSources
+
+let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "heavyd.sample"))
+timer.schedule(deadline: .now(), repeating: 1, leeway: .milliseconds(100))
+timer.setEventHandler { sampleOnce() }
+timer.resume()
+dispatchMain()

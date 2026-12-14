@@ -1,5 +1,6 @@
 // Settings window, also shown on first launch as the setup guide.
 // SPDX-License-Identifier: MIT
+import HeavyCore
 import AppKit
 import Sparkle
 import SwiftUI

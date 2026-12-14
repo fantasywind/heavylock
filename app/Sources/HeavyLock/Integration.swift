@@ -1,6 +1,7 @@
 // Installs and inspects the pieces HeavyLock connects: the `heavy` command, the Claude Code plugin,
 // the managed CLAUDE.md block and launch at login. Every change is made only from an explicit button.
 // SPDX-License-Identifier: MIT
+import HeavyCore
 import AppKit
 import Foundation
 import ServiceManagement

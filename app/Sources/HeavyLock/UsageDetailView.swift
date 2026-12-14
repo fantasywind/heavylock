@@ -1,5 +1,6 @@
 // Hover panel for one project in "Last 24 hours": summary, job timeline with tooltip, top commands.
 // SPDX-License-Identifier: MIT
+import HeavyCore
 import AppKit
 
 final class UsageDetailView: FlippedView {

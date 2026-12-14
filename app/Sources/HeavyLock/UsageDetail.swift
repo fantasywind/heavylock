@@ -1,5 +1,6 @@
 // 24-hour detail of one project: jobs on a timeline, machine load, most frequent commands.
 // SPDX-License-Identifier: MIT
+import HeavyCore
 import Foundation
 
 struct UsageJob {
