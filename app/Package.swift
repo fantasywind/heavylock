@@ -6,6 +6,8 @@ let package = Package(
     platforms: [.macOS(.v13)],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
+        // Vendored from the Lilas repository; change it only with sync-lilas-ipc-vendor.sh. Not linked yet.
+        .package(path: "Vendor/LilasIPC"),
     ],
     targets: [
         // Sampler, config and snapshot model shared by the app and the headless daemon
