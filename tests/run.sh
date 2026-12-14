@@ -9,6 +9,20 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}"/heavy-test.XXXXXX)"; TMP="$(cd "$TMP" && pwd)
 pass=0 fail=0
 NCPU="$(sysctl -n hw.ncpu)"
 
+# Tests never reach the real launchctl: a stand-in records every call and remembers whether the job is loaded.
+# a stand-in launchctl: records every call, remembers whether the job is loaded
+cat >"$TMP/fake-launchctl" <<FAKE
+#!/bin/bash
+echo "\$*" >>"$TMP/launchctl.calls"
+case "\$1" in
+  bootstrap) : >"$TMP/loaded" ;;
+  bootout) rm -f "$TMP/loaded" ;;
+  print) [[ -f "$TMP/loaded" ]] ;;
+esac
+FAKE
+chmod +x "$TMP/fake-launchctl"
+export HEAVY_LAUNCHCTL="$TMP/fake-launchctl"
+
 ok()   { pass=$((pass + 1)); printf '  ok    %s\n' "$1"; }
 bad()  { fail=$((fail + 1)); printf '  FAIL  %s\n' "$1"; [[ -n "${2:-}" ]] && printf '        %s\n' "$2"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1" "${3:-}"; fi; }
@@ -292,29 +306,20 @@ echo "daemon"
 fresh daemon
 la_before="$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E 'lilas|heavy|waitboard')"
 export HEAVY_LAUNCH_AGENTS_DIR="$TMP/agents" HEAVY_LAUNCH_DOMAIN="gui/0000"
-unset HEAVY_LAUNCHCTL
-# a stand-in launchctl: records every call, remembers whether the job is loaded
-cat >"$TMP/fake-launchctl" <<FAKE
-#!/bin/bash
-echo "\$*" >>"$TMP/launchctl.calls"
-case "\$1" in
-  bootstrap) : >"$TMP/loaded" ;;
-  bootout) rm -f "$TMP/loaded" ;;
-  print) [[ -f "$TMP/loaded" ]] ;;
-esac
-FAKE
-chmod +x "$TMP/fake-launchctl"
 printf '#!/bin/sh\nexit 0\n' >"$TMP/heavyd"; chmod +x "$TMP/heavyd"
 export HEAVY_HEAVYD="$TMP/heavyd"
 
 for sub in install uninstall status; do
-  out="$("$HEAVY" daemon $sub 2>&1)"; rc=$?
-  check "daemon $sub refuses without HEAVY_LAUNCHCTL" '[[ $rc == 2 && "$out" == *HEAVY_LAUNCHCTL* && ! -e "$TMP/agents" && ! -e "$TMP/launchctl.calls" ]]' "rc=$rc $out"
+  out="$(env -u HEAVY_LAUNCHCTL "$HEAVY" daemon $sub 2>&1)"; rc=$?
+  check "daemon $sub refuses the default /bin/launchctl under a temporary HEAVY_HOME" '[[ $rc == 2 && "$out" == *"temporary directory"* && ! -e "$TMP/agents" && ! -e "$TMP/launchctl.calls" ]]' "rc=$rc $out"
+  out="$(HEAVY_LAUNCHCTL=/bin/launchctl "$HEAVY" daemon $sub 2>&1)"; rc=$?
+  check "daemon $sub refuses an explicit /bin/launchctl under a temporary HEAVY_HOME" '[[ $rc == 2 && "$out" == *"temporary directory"* && ! -e "$TMP/agents" ]]' "rc=$rc $out"
 done
+out="$(HEAVY_LAUNCHCTL=/usr/bin/launchctl "$HEAVY" daemon install 2>&1)"; rc=$?
+check "the guard covers /usr/bin/launchctl too" '[[ $rc == 2 && ! -e "$TMP/agents" ]]' "rc=$rc $out"
 check "daemon rejects unknown subcommands" '! HEAVY_LAUNCHCTL="$TMP/fake-launchctl" "$HEAVY" daemon bogus 2>/dev/null'
 check "daemon refuses a launchctl that is not an executable" '! HEAVY_LAUNCHCTL="$TMP/nope" "$HEAVY" daemon status 2>/dev/null'
 
-export HEAVY_LAUNCHCTL="$TMP/fake-launchctl"
 out="$("$HEAVY" daemon status 2>&1)"
 check "status before install reports nothing installed" '[[ "$out" == *"plist"*absent* && "$out" == *"not loaded"* ]]' "$out"
 out="$("$HEAVY" daemon install 2>&1)"; rc=$?
@@ -339,7 +344,7 @@ check "uninstall boots the job out and removes the plist" '[[ $rc == 0 && ! -e "
 out="$(HEAVY_HEAVYD="$TMP/missing" "$HEAVY" daemon install 2>&1)"; rc=$?
 check "install fails cleanly when heavyd is missing" '[[ $rc == 1 && ! -e "$plist" ]]' "rc=$rc $out"
 check "the real LaunchAgents directory is unchanged after the daemon tests" '[[ "$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E "lilas|heavy|waitboard")" == "$la_before" ]]'
-unset HEAVY_LAUNCHCTL HEAVY_LAUNCH_AGENTS_DIR HEAVY_LAUNCH_DOMAIN HEAVY_HEAVYD
+unset HEAVY_HEAVYD
 
 rm -rf "$TMP"
 echo

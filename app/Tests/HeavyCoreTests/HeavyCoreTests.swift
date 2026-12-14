@@ -115,4 +115,43 @@ final class SamplerTests: XCTestCase {
         _ = sampler.tick()
         XCTAssertGreaterThanOrEqual(sampler.db?.rows("SELECT COUNT(*) FROM machine").first?.first as? Double ?? 0, 1)
     }
+
+    /// Two samplers on one state directory (heavyd stuck, app took over, heavyd recovers): only the lock holder writes.
+    func testTwoSamplersNeverBothWriteSamples() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir); unsetenv("HEAVY_HOME"); unsetenv("HEAVY_CONFIG") }
+        setenv("HEAVY_HOME", dir + "/state", 1)
+        setenv("HEAVY_CONFIG", dir + "/none", 1)
+        // one running job: this test process
+        let holder = dir + "/state/holders/h-1"
+        try FileManager.default.createDirectory(atPath: holder, withIntermediateDirectories: true)
+        try "\(getpid())".write(toFile: holder + "/pid", atomically: true, encoding: .utf8)
+        try "/tmp :: make test".write(toFile: holder + "/cmd", atomically: true, encoding: .utf8)
+
+        let a = Sampler(), b = Sampler()
+        for x in [a, b] { x.persistInterval = 0.3 }
+        func rounds(_ n: Int, bFirst: Bool = false) {
+            for _ in 0..<n { if bFirst { _ = b.tick(); _ = a.tick() } else { _ = a.tick(); _ = b.tick() }; Thread.sleep(forTimeInterval: 0.4) }
+        }
+        func samples() -> Double { a.db?.rows("SELECT COUNT(*) FROM samples").first?.first as? Double ?? -1 }
+        func sumCpuSamples() -> Double { a.db?.rows("SELECT SUM(samples) FROM tasks").first?.first as? Double ?? -1 }
+
+        rounds(5)
+        XCTAssertTrue(a.isWriter)
+        XCTAssertFalse(b.isWriter, "the second sampler must wait for the lock")
+        XCTAssertEqual(b.persistCount, 0)
+        XCTAssertGreaterThan(a.persistCount, 0)
+        XCTAssertEqual(samples(), Double(a.persistCount), "one row per persist of the single writer")
+        XCTAssertEqual(sumCpuSamples(), Double(a.persistCount), "tasks.samples counts each persist once")
+
+        // the writer steps aside: the other takes over, still one writer at a time
+        a.releaseWriterLock()
+        let before = a.persistCount
+        rounds(4, bFirst: true)
+        XCTAssertTrue(b.isWriter)
+        XCTAssertFalse(a.isWriter && b.isWriter)
+        XCTAssertEqual(a.persistCount, before + 0, "the old writer wrote nothing after releasing")
+        XCTAssertGreaterThan(b.persistCount, 0)
+        XCTAssertEqual(samples(), Double(a.persistCount + b.persistCount))
+    }
 }

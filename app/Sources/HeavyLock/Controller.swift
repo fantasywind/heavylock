@@ -46,6 +46,7 @@ final class Controller: NSObject {
             if let fromDaemon = DaemonLink.snapshot(state: self.sampler.state) {
                 s = fromDaemon
                 self.daemonSampling = true
+                self.sampler.releaseWriterLock()   // let heavyd write stats.db
             } else {
                 if self.daemonSampling { self.sampler.resetBaseline(); self.daemonSampling = false }
                 s = self.sampler.tick()

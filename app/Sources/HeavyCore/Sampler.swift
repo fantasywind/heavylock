@@ -306,6 +306,34 @@ public final class Sampler {
         acc = [:]; machineAcc = (0, 0)
     }
 
+    // MARK: Writer lock
+
+    /// stats.db has one writer at a time, across processes: whoever holds <state>/sampler.lock (flock).
+    /// The lock is kept until released, so a stuck but living heavyd keeps its place and the app never writes
+    /// alongside it (taking over by heartbeat alone would double-write `samples` once heavyd recovered).
+    private var writerFd: Int32?
+    var persistCount = 0
+
+    public var isWriter: Bool { writerFd != nil }
+
+    @discardableResult
+    public func acquireWriterLock() -> Bool {
+        if writerFd != nil { return true }
+        try? FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
+        let fd = open(DaemonLink.samplerLockPath(state), O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { return false }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 { close(fd); return false }
+        writerFd = fd
+        return true
+    }
+
+    /// Give the writer role up (the app does this while heavyd samples, so heavyd can take it).
+    public func releaseWriterLock() {
+        guard let fd = writerFd else { return }
+        close(fd)
+        writerFd = nil
+    }
+
     // MARK: One sample
 
     public func tick() -> Snapshot {
@@ -382,7 +410,7 @@ public final class Sampler {
         }
         machineAcc = (machineAcc.sum + busy, machineAcc.n + 1)
         if now - lastPersist >= persistInterval {
-            if persists {
+            if persists && acquireWriterLock() {
                 persist(now, wip: wip, free: free, queueCount: queue.count)
             } else if let db {
                 lastPersist = now
@@ -399,6 +427,7 @@ public final class Sampler {
 
     private func persist(_ now: Double, wip: [Entry], free: Double, queueCount: Int) {
         lastPersist = now
+        persistCount += 1
         guard let db else { return }
         db.exec("BEGIN")
         let live = Set(wip.map(\.key))

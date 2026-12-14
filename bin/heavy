@@ -14,8 +14,8 @@
 #   heavy classify <command>  print heavy / light for a command line
 #   heavy mode [off|guide|nudge|wrap|enforce]   show or set the Claude Code integration level
 #   heavy daemon install|uninstall|status [--json]
-#                             run heavyd (the headless sampler) as a launchd agent; needs HEAVY_LAUNCHCTL
-#                             (the launchctl to call, normally /bin/launchctl) and refuses to run without it
+#                             run heavyd (the headless sampler) as a launchd agent; calls /bin/launchctl
+#                             unless HEAVY_LAUNCHCTL names another, and refuses the real one under a temp HEAVY_HOME
 #   heavy shim install <tool...> | uninstall | list
 #                             machine-wide PATH shims: `pnpm test` etc. go through the gate for every
 #                             caller (people, Claude Code, other agents); light commands pass straight through
@@ -581,22 +581,31 @@ find_heavyd() {
 }
 
 daemon_cmd() {
-  local sub="${1:-}" json=0 plist_dir plist domain bin env_xml loaded=0 installed=0 running=0 pid="" age="" hb ts now
+  local sub="${1:-}" json=0 is_tmp=0 launchctl plist_dir plist domain bin env_xml loaded=0 installed=0 running=0 pid="" age="" hb ts now
   shift || true
   [[ "${1:-}" == --json ]] && json=1
   case "$sub" in
     install|uninstall|status) ;;
     *) echo "usage: heavy daemon install|uninstall|status [--json]" >&2; return 2 ;;
   esac
-  # launchctl is only ever reached through HEAVY_LAUNCHCTL, so a test cannot touch the real launchd by accident
-  if [[ -z "${HEAVY_LAUNCHCTL:-}" ]]; then
-    echo "heavy: HEAVY_LAUNCHCTL is not set; refusing to run (set it to the launchctl to use, e.g. /bin/launchctl)" >&2
+  # launchctl is only ever reached through $launchctl; tests point HEAVY_LAUNCHCTL at a stand-in
+  launchctl="${HEAVY_LAUNCHCTL:-/bin/launchctl}"
+  if [[ ! -x "$launchctl" || -d "$launchctl" ]]; then
+    echo "heavy: launchctl $launchctl is not an executable file (set HEAVY_LAUNCHCTL)" >&2
     return 2
   fi
-  if [[ ! -x "$HEAVY_LAUNCHCTL" || -d "$HEAVY_LAUNCHCTL" ]]; then
-    echo "heavy: HEAVY_LAUNCHCTL=$HEAVY_LAUNCHCTL is not an executable file" >&2
-    return 2
-  fi
+  # a state directory under a temporary directory means a test run: it must not reach the real launchd
+  case "$launchctl" in
+    /bin/launchctl|/usr/bin/launchctl)
+      case "$STATE/" in
+        /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*) is_tmp=1 ;;
+        *) [[ -n "${TMPDIR:-}" && "$STATE/" == "${TMPDIR%/}/"* ]] && is_tmp=1 ;;
+      esac
+      if (( is_tmp )); then
+        echo "heavy: HEAVY_HOME $STATE is a temporary directory but launchctl is the real $launchctl; refusing (set HEAVY_LAUNCHCTL to a stand-in)" >&2
+        return 2
+      fi ;;
+  esac
   plist_dir="${HEAVY_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
   plist="$plist_dir/$DAEMON_LABEL.plist"
   domain="${HEAVY_LAUNCH_DOMAIN:-gui/$(id -u)}"
@@ -624,19 +633,19 @@ daemon_cmd() {
         echo "  <key>StandardErrorPath</key><string>$(xml_escape "$STATE/heavyd.log")</string>"
         echo '</dict></plist>'
       } >"$plist.tmp" && mv -f "$plist.tmp" "$plist" || { echo "heavy: cannot write $plist" >&2; return 1; }
-      "$HEAVY_LAUNCHCTL" bootout "$domain/$DAEMON_LABEL" >/dev/null 2>&1
-      if ! "$HEAVY_LAUNCHCTL" bootstrap "$domain" "$plist"; then
+      "$launchctl" bootout "$domain/$DAEMON_LABEL" >/dev/null 2>&1
+      if ! "$launchctl" bootstrap "$domain" "$plist"; then
         echo "heavy: launchctl bootstrap failed; the plist is at $plist" >&2
         return 1
       fi
       echo "heavyd installed: $plist (state $STATE)" ;;
     uninstall)
-      "$HEAVY_LAUNCHCTL" bootout "$domain/$DAEMON_LABEL" >/dev/null 2>&1
+      "$launchctl" bootout "$domain/$DAEMON_LABEL" >/dev/null 2>&1
       rm -f "$plist" "$plist.tmp"
       echo "heavyd uninstalled: $plist removed" ;;
     status)
       [[ -f "$plist" ]] && installed=1
-      "$HEAVY_LAUNCHCTL" print "$domain/$DAEMON_LABEL" >/dev/null 2>&1 && loaded=1
+      "$launchctl" print "$domain/$DAEMON_LABEL" >/dev/null 2>&1 && loaded=1
       hb="$STATE/heavyd.json"
       if [[ -f "$hb" ]]; then
         pid="$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$hb")"

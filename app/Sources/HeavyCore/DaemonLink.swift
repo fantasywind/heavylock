@@ -2,6 +2,7 @@
 //   heavyd.json    heartbeat: pid, version and the time of the last sample
 //   snapshot.json  the latest Snapshot, replaced atomically every sample
 //   heavyd.lock    held with flock for as long as a heavyd runs (single instance)
+//   sampler.lock   held with flock by the one process allowed to write stats.db (heavyd or the app)
 // While the heartbeat is fresh and its pid is alive the app does not sample: it shows the daemon's snapshot.
 // SPDX-License-Identifier: MIT
 import Darwin
@@ -21,6 +22,7 @@ public enum DaemonLink {
 
     public static func heartbeatPath(_ state: String) -> String { state + "/heavyd.json" }
     public static func snapshotPath(_ state: String) -> String { state + "/snapshot.json" }
+    public static func samplerLockPath(_ state: String) -> String { state + "/sampler.lock" }
     public static func lockPath(_ state: String) -> String { state + "/heavyd.lock" }
 
     static func processAlive(_ pid: Int32) -> Bool { pid > 0 && (kill(pid, 0) == 0 || errno == EPERM) }
