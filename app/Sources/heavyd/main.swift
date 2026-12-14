@@ -8,6 +8,7 @@ import Darwin
 import Dispatch
 import Foundation
 import HeavyCore
+import HeavyIPC
 
 let heavydVersion = "0.2.3"
 let args = CommandLine.arguments
@@ -22,8 +23,18 @@ guard let lockFd = DaemonLink.acquireLock(state: state) else {
 }
 _ = lockFd
 
+// --once is a sampling probe for tests: it exposes no socket
+let ipc: HeavyIPCService? = args.contains("--once") ? nil : HeavyIPCService(state: state, version: heavydVersion)
+do { try ipc?.start() } catch {
+    FileHandle.standardError.write(Data("heavyd: IPC disabled: \(error)\n".utf8))
+}
+
 func sampleOnce() {
-    do { try DaemonLink.publish(state: state, snapshot: sampler.tick(), version: heavydVersion) }
+    do {
+        let snapshot = sampler.tick()
+        try DaemonLink.publish(state: state, snapshot: snapshot, version: heavydVersion)
+        ipc?.ingest(snapshot)
+    }
     catch { FileHandle.standardError.write(Data("heavyd: cannot write snapshot: \(error.localizedDescription)\n".utf8)) }
 }
 
@@ -36,6 +47,7 @@ if args.contains("--once") {
 }
 
 func shutdown() -> Never {
+    ipc?.stop()
     DaemonLink.retire(state: state)
     exit(0)
 }
