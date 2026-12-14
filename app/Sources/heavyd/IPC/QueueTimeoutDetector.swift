@@ -23,8 +23,8 @@ public final class QueueTimeoutDetector {
             announced.insert(job.pid)
             return Event(
                 id: "queue-timeout-\(job.pid)-\(Int(job.since))", source: "heavy", type: Self.eventType, severity: .warning,
-                title: "Heavy job is waiting",
-                body: "\(HeavyItems.label(project: job.project, cmd: job.cmd)) has waited \(fmtDur(waited))",
+                title: "Queued job is waiting",
+                body: "queue-\(job.pid) has waited \(fmtDur(waited))",
                 actions: ["heavy.job.bump"], ts: snapshot.now)
         }
     }

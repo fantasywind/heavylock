@@ -16,18 +16,29 @@ public final class HeavyIPCService: @unchecked Sendable {
     private let state: String
     private let detector = QueueTimeoutDetector()
 
+    #if DEBUG
+    static let isDebugBuild = true
+    #else
+    static let isDebugBuild = false
+    #endif
+
+    /// Dev mode (ad-hoc signed callers accepted) exists only in debug builds; a release build ignores the env.
+    static func devMode(env: [String: String], isDebug: Bool = isDebugBuild) -> Bool {
+        isDebug && env["HEAVY_IPC_DEV"]?.isEmpty == false
+    }
+
     /// `<state>/heavyd.sock`. `HEAVY_IPC_SOCKET` overrides it only while `HEAVY_TEST` or `HEAVY_IPC_DEV` is set.
-    public static func socketPath(state: String, env: [String: String] = ProcessInfo.processInfo.environment) -> String {
+    static func socketPath(state: String, env: [String: String] = ProcessInfo.processInfo.environment, isDebug: Bool = isDebugBuild) -> String {
         if let override = env["HEAVY_IPC_SOCKET"], !override.isEmpty,
-           env["HEAVY_TEST"]?.isEmpty == false || env["HEAVY_IPC_DEV"]?.isEmpty == false { return override }
+           env["HEAVY_TEST"]?.isEmpty == false || devMode(env: env, isDebug: isDebug) { return override }
         return state + "/" + socketFile
     }
 
     /// Who counts as a first-party caller. Without a Team ID the policy accepts nobody (every caller is read-only),
     /// unless `HEAVY_IPC_DEV` allows ad-hoc signed builds.
-    public static func peerPolicy(config: HeavyConfig, env: [String: String] = ProcessInfo.processInfo.environment) -> PeerPolicy {
+    static func peerPolicy(config: HeavyConfig, env: [String: String] = ProcessInfo.processInfo.environment, isDebug: Bool = isDebugBuild) -> PeerPolicy {
         PeerPolicy(identifiers: [appIdentifier], teamId: config.values["IPC_TEAM_ID"].flatMap { $0.isEmpty ? nil : $0 },
-                   allowAdHoc: env["HEAVY_IPC_DEV"]?.isEmpty == false)
+                   allowAdHoc: devMode(env: env, isDebug: isDebug))
     }
 
     public init(state: String, version: String, config: HeavyConfig = .load(), peerVerifier: PeerVerifier? = nil,
@@ -42,11 +53,12 @@ public final class HeavyIPCService: @unchecked Sendable {
         Self.register(registry, control: control)
 
         let box = Box()
+        let insecure = Self.devMode(env: env)
         server = IPCServer(configuration: IPCServerConfiguration(
             tool: "heavy", version: version, registry: registry,
             authorizer: PeerOrReadOnlyAuthorizer(),
             peerVerifier: peerVerifier ?? SecCodePeerVerifier(policy: Self.peerPolicy(config: config, env: env)),
-            status: { HeavyItems.status(from: box.get()) },
+            status: { HeavyItems.status(from: box.get(), insecure: insecure) },
             config: HeavyConfigProvider(),
             audit: audit ?? FileAuditLog(path: state + "/ipc-audit.log")))
         self.box = box

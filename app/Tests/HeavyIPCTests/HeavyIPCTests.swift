@@ -17,9 +17,11 @@ private func snapshot(now: Double, running: Int = 1, queued: [(pid: Int, since: 
     Snapshot(now: now, ncpu: 8, busy: 1.5, free: 60, limit: 6, cap: cap, min_free: 25, level: level, title: "t", detail: "d",
              memHog: nil, warn: false, oldest_wait: 0, warm_cores: 0, warm_secs: 10, warm_per_job: 2,
              machine: [[now, 1.5, 60, 0]], stats: Stats(starts: 0, fails: 0, wait_median: nil, wait_max: nil),
-             wip: (0..<running).map { Task(key: "k\($0)", pid: 100 + $0, project: "proj", cmd: "/usr/bin/make -j8 secret", cwd: "/x", since: now - 5, cpu: 1, rss: 1, samples: []) },
-             queue: queued.map { Waiting(pid: $0.pid, project: "proj", cmd: "heavy make", cwd: "/x", since: $0.since) }, usage: [])
+             wip: (0..<running).map { Task(key: "k\($0)", pid: 100 + $0, project: sentinel, cmd: "/usr/bin/make -j8 \(sentinel)", cwd: "/x", since: now - 5, cpu: 1, rss: 1, samples: []) },
+             queue: queued.map { Waiting(pid: $0.pid, project: sentinel, cmd: "heavy make \(sentinel)", cwd: "/x", since: $0.since) }, usage: [])
 }
+
+private let sentinel = "SENTINEL-acme-9f3"
 
 private struct StubVerifier: PeerVerifier {
     let answer: PeerVerification
@@ -36,7 +38,7 @@ final class QueueTimeoutTests: XCTestCase {
         XCTAssertEqual(events.first?.type, "heavy.queue.timeout")
         XCTAssertEqual(events.first?.severity, .warning)
         XCTAssertEqual(events.first?.hasValidBody, true)
-        XCTAssertFalse(events.first?.body.contains("make -j") ?? true, "arguments stay out of events")
+        XCTAssertFalse(String(decoding: try! JSONEncoder().encode(events), as: UTF8.self).contains(sentinel), "names stay out of events")
         XCTAssertTrue(detector.observe(snapshot(now: now + 700, queued: [(9, now - 100)]), timeout: 600).isEmpty, "once per job")
         _ = detector.observe(snapshot(now: now + 800), timeout: 600)
         XCTAssertEqual(detector.observe(snapshot(now: now + 2000, queued: [(9, now + 1000)]), timeout: 600).count, 1, "a reused pid announces again")
@@ -55,7 +57,8 @@ final class StatusMappingTests: XCTestCase {
         let queued = try XCTUnwrap(status.items.first { $0.id == "queue-9" })
         XCTAssertEqual(queued.actions, ["heavy.job.bump", "heavy.job.cancel"])
         XCTAssertEqual(queued.badges, ["late"])
-        XCTAssertEqual(status.items.first { $0.id == "run-100" }?.title, "proj make", "tool name only, no arguments")
+        XCTAssertEqual(status.items.first { $0.id == "run-100" }?.title, "Running job")
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(status), as: UTF8.self).contains(sentinel))
     }
 }
 
@@ -162,8 +165,27 @@ final class ServiceIntegrationTests: XCTestCase {
 
     func testSocketOverrideIsIgnoredOutsideDevAndTest() {
         let env = ["HEAVY_IPC_SOCKET": "/tmp/evil.sock"]
-        XCTAssertEqual(HeavyIPCService.socketPath(state: "/s", env: env), "/s/heavyd.sock")
-        XCTAssertEqual(HeavyIPCService.socketPath(state: "/s", env: env.merging(["HEAVY_IPC_DEV": "1"]) { $1 }), "/tmp/evil.sock")
+        let dev = env.merging(["HEAVY_IPC_DEV": "1"]) { $1 }
+        XCTAssertEqual(HeavyIPCService.socketPath(state: "/s", env: env, isDebug: true), "/s/heavyd.sock")
+        XCTAssertEqual(HeavyIPCService.socketPath(state: "/s", env: dev, isDebug: true), "/tmp/evil.sock")
+        XCTAssertEqual(HeavyIPCService.socketPath(state: "/s", env: dev, isDebug: false), "/s/heavyd.sock", "release ignores the env")
+    }
+
+    func testReleaseBuildIgnoresDevEnvForAdHocPeers() {
+        let config = HeavyConfig(values: [:], ncpu: 8)
+        let env = ["HEAVY_IPC_DEV": "1"]
+        XCTAssertTrue(HeavyIPCService.peerPolicy(config: config, env: env, isDebug: true).allowAdHoc)
+        XCTAssertFalse(HeavyIPCService.peerPolicy(config: config, env: env, isDebug: false).allowAdHoc)
+        XCTAssertTrue(HeavyIPCService.peerPolicy(config: config, env: env, isDebug: false).requirements.isEmpty, "accepts nobody")
+        XCTAssertFalse(HeavyIPCService.devMode(env: env, isDebug: false))
+    }
+
+    func testDevModeIsMarkedInsecureInStatus() {
+        let plain = HeavyItems.status(from: snapshot(now: 1), insecure: false)
+        let dev = HeavyItems.status(from: snapshot(now: 1), insecure: true)
+        XCTAssertFalse(plain.summary.contains("INSECURE"))
+        XCTAssertTrue(dev.summary.hasPrefix("INSECURE"))
+        XCTAssertEqual(dev.health, .degraded)
     }
 
     func testUnsignedClientReadsButCannotWriteOrCancel() async throws {
@@ -178,6 +200,7 @@ final class ServiceIntegrationTests: XCTestCase {
         XCTAssertEqual(caps.eventTypes, ["heavy.queue.timeout"])
         let status = try await client.status()
         XCTAssertEqual(status.metrics.first { $0.name == "slots.total" }?.value, 4)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(status), as: UTF8.self).contains(sentinel))
         do { _ = try await client.invoke(action: "heavy.job.bump", args: ["pid": 9]); XCTFail("unsigned write allowed") }
         catch IPCError.remote(let code, _) { XCTAssertEqual(code, IPCErrorCode.unauthorized) }
         do { _ = try await client.configSet(values: ["MAX": 3]); XCTFail("unsigned config.set allowed") }

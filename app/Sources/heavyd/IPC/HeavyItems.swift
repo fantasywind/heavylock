@@ -9,15 +9,11 @@ public enum HeavyItems {
     public static let itemKinds = ["heavy.job"]
     static let maxItems = 50
 
-    /// "<project> <tool>": the tool name only, never its arguments (they may hold secrets).
-    static func label(project: String, cmd: String) -> String {
-        let tool = (cmd.split(separator: " ").first.map(String.init) ?? "job") as NSString
-        let text = project.isEmpty ? tool.lastPathComponent : "\(project) \(tool.lastPathComponent)"
-        return String(text.prefix(60))
-    }
-
-    public static func status(from snapshot: Snapshot?) -> StatusResult {
-        guard let snapshot else { return StatusResult(health: .degraded, summary: "heavyd is starting") }
+    /// Titles are fixed text: project names, commands and paths never leave the daemon through IPC.
+    /// `insecure` marks a dev-mode daemon (ad-hoc callers accepted) in the summary and as degraded health.
+    public static func status(from snapshot: Snapshot?, insecure: Bool = false) -> StatusResult {
+        let mark = insecure ? "INSECURE dev mode: " : ""
+        guard let snapshot else { return StatusResult(health: .degraded, summary: mark + "heavyd is starting") }
         let series = snapshot.machineRows.suffix(30).map { MetricPoint(ts: $0.ts, value: $0.busy) }
         let metrics = [
             Metric(name: "slots.used", value: Double(snapshot.wip.count), unit: "slots"),
@@ -26,16 +22,16 @@ public enum HeavyItems {
             Metric(name: "cpu.busy", value: snapshot.busy, unit: "cores", series: series.isEmpty ? nil : series),
         ]
         let running = snapshot.wip.map {
-            Item(id: "run-\($0.pid)", title: label(project: $0.project, cmd: $0.cmd), state: "running")
+            Item(id: "run-\($0.pid)", title: "Running job", state: "running")
         }
         let queued = snapshot.queue.map {
-            Item(id: "queue-\($0.pid)", title: label(project: $0.project, cmd: $0.cmd), state: "queued",
+            Item(id: "queue-\($0.pid)", title: "Queued job", state: "queued",
                  badges: snapshot.now - $0.since > Double(QueueTimeoutDetector.defaultTimeoutSecs) ? ["late"] : [],
                  actions: ["heavy.job.bump", "heavy.job.cancel"])
         }
-        let health: Health = snapshot.level == "late" ? .degraded : .ok
+        let health: Health = insecure || snapshot.level == "late" ? .degraded : .ok
         return StatusResult(
-            health: health, summary: "\(snapshot.wip.count)/\(snapshot.cap) running, \(snapshot.queue.count) queued",
+            health: health, summary: mark + "\(snapshot.wip.count)/\(snapshot.cap) running, \(snapshot.queue.count) queued",
             metrics: metrics, items: Array((running + queued).prefix(maxItems)))
     }
 }
