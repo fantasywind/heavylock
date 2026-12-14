@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+import LilasIPC
+import LilasIPCServer
+import XCTest
+@testable import HeavyCore
+@testable import HeavyIPC
+@testable import HeavyIPCClient
+
+private func tempDir() throws -> String {
+    let dir = NSTemporaryDirectory() + "hc-\(UUID().uuidString.prefix(6))"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    return dir
+}
+
+private func daemonSnapshot(now: Double, running: [Int], queued: [(Int, Double)], cap: Int = 4) -> Snapshot {
+    Snapshot(now: now, ncpu: 8, busy: 2.5, free: 60, limit: 6, cap: cap, min_free: 25, level: "ok", title: "t", detail: "d",
+             memHog: nil, warn: false, oldest_wait: 0, warm_cores: 0, warm_secs: 10, warm_per_job: 2,
+             machine: [[now - 1, 2.0, 60, 0], [now, 2.5, 60, 0]], stats: Stats(starts: 0, fails: 0, wait_median: nil, wait_max: nil),
+             wip: running.map { Task(key: "k\($0)", pid: $0, project: "p", cmd: "c", cwd: "/", since: now - 5, cpu: 1, rss: 1, samples: []) },
+             queue: queued.map { Waiting(pid: $0.0, project: "p", cmd: "c", cwd: "/", since: $0.1) }, usage: [])
+}
+
+final class IPCMenuTests: XCTestCase {
+    func testMenuNumbersMatchTheDaemonSnapshot() {
+        let now = 10_000.0
+        let status = HeavyItems.status(from: daemonSnapshot(now: now, running: [101, 102], queued: [(201, now - 30), (202, now - 20)]))
+        var seen = FirstSeen()
+        let menu = IPCMenu.snapshot(from: status, now: now, ncpu: 8, firstSeen: &seen)
+        XCTAssertEqual(menu.wip.map(\.pid), [101, 102])
+        XCTAssertEqual(menu.queue.map(\.pid), [201, 202])
+        XCTAssertEqual(menu.cap, 4)
+        XCTAssertEqual(menu.busy, 2.5)
+        XCTAssertEqual(menu.machine.count, 2)
+        XCTAssertEqual(menu.level, "queued")
+        XCTAssertTrue(menu.usage.isEmpty)
+    }
+
+    func testLateBadgeMakesTheMenuLate() {
+        let now = 10_000.0
+        let status = HeavyItems.status(from: daemonSnapshot(now: now, running: [1], queued: [(9, now - 700)]))
+        var seen = FirstSeen()
+        let menu = IPCMenu.snapshot(from: status, now: now, ncpu: 8, firstSeen: &seen)
+        XCTAssertEqual(menu.level, "late")
+        XCTAssertTrue(menu.warn)
+    }
+
+    func testIdleAndFullGate() {
+        var seen = FirstSeen()
+        let idle = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: 1, running: [], queued: [])), now: 1, ncpu: 8, firstSeen: &seen)
+        XCTAssertEqual(idle.level, "ok")
+        let full = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: 1, running: [1, 2], queued: [], cap: 2)), now: 1, ncpu: 8, firstSeen: &seen)
+        XCTAssertEqual(full.level, "busy")
+    }
+
+    func testStatusWithoutMetricsStillMapsItems() {
+        let status = StatusResult(health: .ok, summary: "x", metrics: [], items: [Item(id: "run-7", title: "Running job", state: "running")])
+        var seen = FirstSeen()
+        let menu = IPCMenu.snapshot(from: status, now: 5, ncpu: 4, firstSeen: &seen)
+        XCTAssertEqual(menu.wip.map(\.pid), [7])
+        XCTAssertGreaterThanOrEqual(menu.cap, 1)
+    }
+
+    func testFirstSeenKeepsTimeAndForgetsVanishedJobs() {
+        var seen = FirstSeen()
+        seen.observe(ids: ["queue-1"], now: 100)
+        seen.observe(ids: ["queue-1", "queue-2"], now: 150)
+        XCTAssertEqual(seen.time("queue-1", fallback: 0), 100)
+        XCTAssertEqual(seen.time("queue-2", fallback: 0), 150)
+        seen.observe(ids: ["queue-2"], now: 200)
+        seen.observe(ids: ["queue-1"], now: 300)
+        XCTAssertEqual(seen.time("queue-1", fallback: 0), 300, "a reused pid starts over")
+    }
+
+    func testItemIdsWithoutAPidAreIgnored() {
+        XCTAssertNil(IPCMenu.pid(of: Item(id: "other-3", title: "", state: "")))
+        XCTAssertNil(IPCMenu.pid(of: Item(id: "run-x", title: "", state: "")))
+        XCTAssertEqual(IPCMenu.pid(of: Item(id: "queue-12", title: "", state: "")), 12)
+    }
+
+    func testHintOnlyWhenNothingElseFeedsTheApp() {
+        XCTAssertEqual(IPCMenu.hint(for: .noDaemon, heartbeatLive: false), .install)
+        XCTAssertNil(IPCMenu.hint(for: .noDaemon, heartbeatLive: true))
+        XCTAssertEqual(IPCMenu.hint(for: .untrustedServer, heartbeatLive: false), .untrusted)
+        XCTAssertNil(IPCMenu.hint(for: .backoff, heartbeatLive: false))
+        XCTAssertNil(IPCMenu.hint(for: .transport("x"), heartbeatLive: false))
+        XCTAssertNil(IPCMenu.hint(for: nil, heartbeatLive: false))
+    }
+}
+
+final class BackoffTests: XCTestCase {
+    func testDelayDoublesUpToTheCapAndResets() {
+        var b = Backoff(base: 1, cap: 8)
+        XCTAssertTrue(b.ready(at: 0))
+        b.failed(at: 100); XCTAssertEqual(b.nextAttempt, 101)
+        b.failed(at: 101); XCTAssertEqual(b.nextAttempt, 103)
+        b.failed(at: 103); XCTAssertEqual(b.nextAttempt, 107)
+        b.failed(at: 107); XCTAssertEqual(b.nextAttempt, 115)
+        b.failed(at: 115); XCTAssertEqual(b.nextAttempt, 123, "capped at 8")
+        XCTAssertFalse(b.ready(at: 120))
+        XCTAssertTrue(b.ready(at: 123))
+        b.succeeded()
+        XCTAssertTrue(b.ready(at: 0))
+        b.failed(at: 200); XCTAssertEqual(b.nextAttempt, 201)
+    }
+}
+
+final class ServerTrustTests: XCTestCase {
+    func testNobodyIsTrustedWithoutTeamIdOrDevMode() {
+        XCTAssertNil(ServerTrust(teamId: nil, allowAdHoc: false).requirement)
+        XCTAssertNil(ServerTrust(teamId: "", allowAdHoc: false).requirement)
+        XCTAssertEqual(ServerTrust(teamId: nil, allowAdHoc: true).requirement, "identifier \"heavyd\"")
+    }
+
+    func testTeamIdPinsTheDeveloperChain() {
+        let requirement = ServerTrust(teamId: "ABCDE12345", allowAdHoc: true).requirement
+        XCTAssertEqual(requirement, "anchor apple generic and identifier \"heavyd\" and certificate leaf[subject.OU] = \"ABCDE12345\"")
+    }
+
+    func testOddTeamIdIsRefused() {
+        XCTAssertNil(ServerTrust(teamId: "A\" or true", allowAdHoc: true).requirement)
+    }
+
+    func testDevModeOnlyInDebugBuilds() {
+        let env = ["HEAVY_IPC_DEV": "1"]
+        XCTAssertTrue(ServerTrust.devMode(env: env, isDebug: true))
+        XCTAssertFalse(ServerTrust.devMode(env: env, isDebug: false), "a release build ignores the env")
+        XCTAssertFalse(ServerTrust.devMode(env: [:], isDebug: true))
+        XCTAssertNil(ServerTrust.from(config: [:], env: env, isDebug: false).requirement)
+    }
+
+    func testSocketPathOverrideNeedsTestOrDevMode() {
+        XCTAssertEqual(ServerTrust.socketPath(state: "/s", env: [:], isDebug: true), "/s/heavyd.sock")
+        XCTAssertEqual(ServerTrust.socketPath(state: "/s", env: ["HEAVY_IPC_SOCKET": "/x.sock"], isDebug: true), "/s/heavyd.sock")
+        XCTAssertEqual(ServerTrust.socketPath(state: "/s", env: ["HEAVY_IPC_SOCKET": "/x.sock", "HEAVY_TEST": "1"], isDebug: false), "/x.sock")
+        XCTAssertEqual(ServerTrust.socketPath(state: "/s", env: ["HEAVY_IPC_SOCKET": "/x.sock", "HEAVY_IPC_DEV": "1"], isDebug: false), "/s/heavyd.sock")
+    }
+
+    func testMissingAuditTokenIsNotTrusted() {
+        XCTAssertFalse(ServerTrust(teamId: nil, allowAdHoc: true).isTrusted(auditToken: nil))
+    }
+}
+
+private struct AllowAll: PeerVerifier {
+    func verify(_ evidence: PeerEvidence?) -> PeerVerification { .rejected("test") }
+}
+
+final class LinkTests: XCTestCase {
+    func testNoSocketMeansNoDaemonAndNoDelay() async throws {
+        let state = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: state) }
+        let link = HeavyIPCLink(state: state, config: [:], env: [:])
+        for _ in 0..<3 {
+            guard case .unavailable(.noDaemon) = await link.fetch() else { return XCTFail("expected noDaemon") }
+        }
+    }
+
+    func testAnUnsignedServerIsRefusedThenBackedOff() async throws {
+        let state = try tempDir()
+        setenv("HEAVY_CONFIG", state + "/config", 1)
+        defer { unsetenv("HEAVY_CONFIG"); try? FileManager.default.removeItem(atPath: state) }
+        // a live server that is the test process itself: not signed as heavyd, so the client must not talk to it
+        let service = HeavyIPCService(state: state, version: "t", config: HeavyConfig(values: [:], ncpu: 8),
+                                      peerVerifier: AllowAll(), env: ["HEAVY_TEST": "1"])
+        try service.start()
+        defer { service.stop() }
+        let link = HeavyIPCLink(state: state, config: [:], env: [:])
+        guard case .unavailable(.untrustedServer) = await link.fetch(now: 1000) else { return XCTFail("expected untrustedServer") }
+        guard case .unavailable(.backoff) = await link.fetch(now: 1000.5) else { return XCTFail("expected backoff") }
+        guard case .unavailable(.untrustedServer) = await link.fetch(now: 1002) else { return XCTFail("expected a second try after the delay") }
+    }
+
+    func testFailureMapping() {
+        XCTAssertEqual(HeavyIPCLink.failure(IPCError.unavailable(.noSocket)), .noDaemon)
+        XCTAssertEqual(HeavyIPCLink.failure(IPCError.unavailable(.refused)), .noDaemon)
+        XCTAssertEqual(HeavyIPCLink.failure(IPCError.timedOut(afterMs: 1)), .transport("timedOut(afterMs: 1)"))
+    }
+}
