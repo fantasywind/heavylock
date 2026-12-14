@@ -13,7 +13,7 @@ public final class HeavyIPCLink: @unchecked Sendable {
     public static let clientName = "HeavyLock"
 
     public let socketPath: String
-    private let trust: ServerTrust
+    private let trust: SecCodeServerVerifier
     private let clientVersion: String?
     private let lock = NSLock()
     private var backoff = Backoff()
@@ -22,7 +22,7 @@ public final class HeavyIPCLink: @unchecked Sendable {
 
     public init(state: String, config: [String: String], env: [String: String] = ProcessInfo.processInfo.environment, clientVersion: String? = nil) {
         socketPath = ServerTrust.socketPath(state: state, env: env)
-        trust = ServerTrust.from(config: config, env: env)
+        trust = ServerTrust.verifier(config: config, env: env)
         self.clientVersion = clientVersion
     }
 

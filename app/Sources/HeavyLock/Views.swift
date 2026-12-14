@@ -158,7 +158,7 @@ final class SummaryView: FlippedView {
              ChartSpec(points: rows.filter { $0.free >= 0 }.map { ($0.ts, $0.free) }, t0: t0, t1: snap.now, ymax: 100,
                        color: Style.mem, limit: Double(snap.min_free), axes: false)),
             (L("Queue"), "\(snap.queue.count)",
-             ChartSpec(points: rows.map { ($0.ts, $0.queue) }, t0: t0, t1: snap.now, ymax: niceMax(peakQ, 5),
+             ChartSpec(points: rows.filter { $0.queue >= 0 }.map { ($0.ts, $0.queue) }, t0: t0, t1: snap.now, ymax: niceMax(peakQ, 5),
                        color: Style.queue, axes: false)),
         ]
         for (label, value, chart) in lines {
@@ -271,18 +271,18 @@ final class RowView: FlippedView {
                                 color: Style.cpu, axes: false),
                       in: NSRect(x: P, y: 6, width: 32, height: 16))
             drawNameCmd(t.project, t.cmd, x: nameX, y: textY, maxRight: nameMaxRight, dim: false)
-            drawText(fmtDur(now - t.since), Style.mono(11), .secondaryLabelColor, x: xTime, y: textY, align: .right)
-            drawText(String(format: "%.0f%%", t.cpu), Style.mono(11, .medium), .labelColor, x: xCpu, y: textY, align: .right)
-            drawText(fmtMem(t.rss), Style.mono(11), .secondaryLabelColor, x: xMem, y: textY, align: .right)
+            drawText(t.since < 0 ? "—" : fmtDur(now - t.since), Style.mono(11), .secondaryLabelColor, x: xTime, y: textY, align: .right)
+            drawText(t.cpu < 0 ? "—" : String(format: "%.0f%%", t.cpu), Style.mono(11, .medium), .labelColor, x: xCpu, y: textY, align: .right)
+            drawText(t.rss < 0 ? "—" : fmtMem(t.rss), Style.mono(11), .secondaryLabelColor, x: xMem, y: textY, align: .right)
         case .waiting(let w):
-            let wait = now - w.since
+            let wait = w.since < 0 ? 0 : now - w.since   // negative since: the source has no start time
             // same mark as a queued cell in the menu bar icon
             let mark = NSBezierPath(roundedRect: NSRect(x: P + 11, y: 9, width: 10, height: 10), xRadius: 2, yRadius: 2)
             mark.lineWidth = 1.5
             (wait > 600 ? NSColor.systemRed : NSColor.systemOrange).setStroke()
             mark.stroke()
             drawNameCmd(w.project, w.cmd, x: nameX, y: textY, maxRight: nameMaxRight, dim: false)
-            drawText(LF("waiting %@", fmtDur(wait)), Style.mono(11), wait > 600 ? .systemRed : .secondaryLabelColor, x: xTime, y: textY, align: .right)
+            drawText(w.since < 0 ? "—" : LF("waiting %@", fmtDur(wait)), Style.mono(11), wait > 600 ? .systemRed : .secondaryLabelColor, x: xTime, y: textY, align: .right)
         }
     }
 

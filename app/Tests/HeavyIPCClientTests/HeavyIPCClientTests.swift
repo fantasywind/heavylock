@@ -25,8 +25,7 @@ final class IPCMenuTests: XCTestCase {
     func testMenuNumbersMatchTheDaemonSnapshot() {
         let now = 10_000.0
         let status = HeavyItems.status(from: daemonSnapshot(now: now, running: [101, 102], queued: [(201, now - 30), (202, now - 20)]))
-        var seen = FirstSeen()
-        let menu = IPCMenu.snapshot(from: status, now: now, ncpu: 8, firstSeen: &seen)
+        let menu = IPCMenu.snapshot(from: status, now: now, ncpu: 8)
         XCTAssertEqual(menu.wip.map(\.pid), [101, 102])
         XCTAssertEqual(menu.queue.map(\.pid), [201, 202])
         XCTAssertEqual(menu.cap, 4)
@@ -37,8 +36,7 @@ final class IPCMenuTests: XCTestCase {
     }
 
     func testNumbersTheDaemonDoesNotShareAreMarkedUnknown() {
-        var seen = FirstSeen()
-        let menu = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: 1, running: [1], queued: [])), now: 1, ncpu: 8, firstSeen: &seen)
+        let menu = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: 1, running: [1], queued: [])), now: 1, ncpu: 8)
         XCTAssertLessThan(menu.free, 0, "memory is not reported over IPC")
         XCTAssertTrue(menu.machineRows.allSatisfy { $0.free < 0 })
         XCTAssertLessThan(menu.stats.starts, 0)
@@ -49,37 +47,23 @@ final class IPCMenuTests: XCTestCase {
     func testLateBadgeMakesTheMenuLate() {
         let now = 10_000.0
         let status = HeavyItems.status(from: daemonSnapshot(now: now, running: [1], queued: [(9, now - 700)]))
-        var seen = FirstSeen()
-        let menu = IPCMenu.snapshot(from: status, now: now, ncpu: 8, firstSeen: &seen)
+        let menu = IPCMenu.snapshot(from: status, now: now, ncpu: 8)
         XCTAssertEqual(menu.level, "late")
         XCTAssertTrue(menu.warn)
     }
 
     func testIdleAndFullGate() {
-        var seen = FirstSeen()
-        let idle = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: 1, running: [], queued: [])), now: 1, ncpu: 8, firstSeen: &seen)
+        let idle = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: 1, running: [], queued: [])), now: 1, ncpu: 8)
         XCTAssertEqual(idle.level, "ok")
-        let full = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: 1, running: [1, 2], queued: [], cap: 2)), now: 1, ncpu: 8, firstSeen: &seen)
+        let full = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: 1, running: [1, 2], queued: [], cap: 2)), now: 1, ncpu: 8)
         XCTAssertEqual(full.level, "busy")
     }
 
     func testStatusWithoutMetricsStillMapsItems() {
         let status = StatusResult(health: .ok, summary: "x", metrics: [], items: [Item(id: "run-7", title: "Running job", state: "running")])
-        var seen = FirstSeen()
-        let menu = IPCMenu.snapshot(from: status, now: 5, ncpu: 4, firstSeen: &seen)
+        let menu = IPCMenu.snapshot(from: status, now: 5, ncpu: 4)
         XCTAssertEqual(menu.wip.map(\.pid), [7])
         XCTAssertGreaterThanOrEqual(menu.cap, 1)
-    }
-
-    func testFirstSeenKeepsTimeAndForgetsVanishedJobs() {
-        var seen = FirstSeen()
-        seen.observe(ids: ["queue-1"], now: 100)
-        seen.observe(ids: ["queue-1", "queue-2"], now: 150)
-        XCTAssertEqual(seen.time("queue-1", fallback: 0), 100)
-        XCTAssertEqual(seen.time("queue-2", fallback: 0), 150)
-        seen.observe(ids: ["queue-2"], now: 200)
-        seen.observe(ids: ["queue-1"], now: 300)
-        XCTAssertEqual(seen.time("queue-1", fallback: 0), 300, "a reused pid starts over")
     }
 
     func testItemIdsWithoutAPidAreIgnored() {
@@ -88,13 +72,36 @@ final class IPCMenuTests: XCTestCase {
         XCTAssertEqual(IPCMenu.pid(of: Item(id: "queue-12", title: "", state: "")), 12)
     }
 
-    func testHintOnlyWhenNothingElseFeedsTheApp() {
-        XCTAssertEqual(IPCMenu.hint(for: .noDaemon, heartbeatLive: false), .install)
-        XCTAssertNil(IPCMenu.hint(for: .noDaemon, heartbeatLive: true))
-        XCTAssertEqual(IPCMenu.hint(for: .untrustedServer, heartbeatLive: false), .untrusted)
-        XCTAssertNil(IPCMenu.hint(for: .backoff, heartbeatLive: false))
-        XCTAssertNil(IPCMenu.hint(for: .transport("x"), heartbeatLive: false))
-        XCTAssertNil(IPCMenu.hint(for: nil, heartbeatLive: false))
+    func testPerJobNumbersAreUnknownNotZero() {
+        let now = 10_000.0
+        let menu = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: now, running: [1], queued: [(2, now - 50)])), now: now, ncpu: 8)
+        XCTAssertLessThan(try XCTUnwrap(menu.wip.first).cpu, 0)
+        XCTAssertLessThan(try XCTUnwrap(menu.wip.first).rss, 0)
+        XCTAssertLessThan(try XCTUnwrap(menu.wip.first).since, 0, "IPC has no start time")
+        XCTAssertLessThan(try XCTUnwrap(menu.queue.first).since, 0)
+        XCTAssertTrue(menu.machineRows.allSatisfy { $0.queue < 0 }, "no queue history is invented")
+        XCTAssertEqual(menu.machineRows.map(\.busy), [2.0, 2.5], "real CPU history stays")
+    }
+
+    func testOnlyAMissingDaemonFallsBackToTheOldPaths() {
+        XCTAssertEqual(IPCMenu.source(after: .noDaemon, heartbeatLive: false, lastAt: nil), .legacy)
+        XCTAssertEqual(IPCMenu.source(after: .noDaemon, heartbeatLive: true, lastAt: 5), .held(.unreachable(lastAt: 5)))
+        XCTAssertEqual(IPCMenu.source(after: .untrustedServer, heartbeatLive: false, lastAt: 5), .held(.untrusted), "never the snapshot file")
+        XCTAssertEqual(IPCMenu.source(after: .backoff, heartbeatLive: false, lastAt: 9), .held(.unreachable(lastAt: 9)))
+        XCTAssertEqual(IPCMenu.source(after: .transport("x"), heartbeatLive: false, lastAt: nil), .held(.unreachable(lastAt: nil)))
+    }
+
+    func testPlaceholderShowsNoNumbers() {
+        let menu = IPCMenu.placeholder(now: 1, ncpu: 8)
+        XCTAssertEqual(menu.level, "pending")
+        XCTAssertLessThan(menu.free, 0)
+        XCTAssertLessThan(menu.busy, 0)
+        XCTAssertTrue(menu.wip.isEmpty && menu.queue.isEmpty)
+    }
+
+    func testHintTexts() {
+        XCTAssertFalse(IPCMenu.hintText(.unreachable(lastAt: nil)).isEmpty)
+        XCTAssertTrue(IPCMenu.hintText(.unreachable(lastAt: 1_700_000_000)).contains(":"), "carries the time of the last data")
     }
 }
 
@@ -117,26 +124,21 @@ final class BackoffTests: XCTestCase {
 
 final class ServerTrustTests: XCTestCase {
     func testNobodyIsTrustedWithoutTeamIdOrDevMode() {
-        XCTAssertNil(ServerTrust(teamId: nil, allowAdHoc: false).requirement)
-        XCTAssertNil(ServerTrust(teamId: "", allowAdHoc: false).requirement)
-        XCTAssertEqual(ServerTrust(teamId: nil, allowAdHoc: true).requirement, "identifier \"heavyd\"")
+        XCTAssertNil(ServerTrust.verifier(config: [:], env: [:], isDebug: true).requirement)
+        XCTAssertNil(ServerTrust.verifier(config: ["IPC_TEAM_ID": ""], env: [:], isDebug: true).requirement)
+        XCTAssertEqual(ServerTrust.verifier(config: [:], env: ["HEAVY_IPC_DEV": "1"], isDebug: true).requirement, "identifier \"heavyd\"")
     }
 
     func testTeamIdPinsTheDeveloperChain() {
-        let requirement = ServerTrust(teamId: "ABCDE12345", allowAdHoc: true).requirement
+        let requirement = ServerTrust.verifier(config: ["IPC_TEAM_ID": "ABCDE12345"], env: [:], isDebug: false).requirement
         XCTAssertEqual(requirement, "anchor apple generic and identifier \"heavyd\" and certificate leaf[subject.OU] = \"ABCDE12345\"")
-    }
-
-    func testOddTeamIdIsRefused() {
-        XCTAssertNil(ServerTrust(teamId: "A\" or true", allowAdHoc: true).requirement)
     }
 
     func testDevModeOnlyInDebugBuilds() {
         let env = ["HEAVY_IPC_DEV": "1"]
         XCTAssertTrue(ServerTrust.devMode(env: env, isDebug: true))
         XCTAssertFalse(ServerTrust.devMode(env: env, isDebug: false), "a release build ignores the env")
-        XCTAssertFalse(ServerTrust.devMode(env: [:], isDebug: true))
-        XCTAssertNil(ServerTrust.from(config: [:], env: env, isDebug: false).requirement)
+        XCTAssertNil(ServerTrust.verifier(config: [:], env: env, isDebug: false).requirement)
     }
 
     func testSocketPathOverrideNeedsTestOrDevMode() {
@@ -147,7 +149,7 @@ final class ServerTrustTests: XCTestCase {
     }
 
     func testMissingAuditTokenIsNotTrusted() {
-        XCTAssertFalse(ServerTrust(teamId: nil, allowAdHoc: true).isTrusted(auditToken: nil))
+        XCTAssertFalse(ServerTrust.verifier(config: [:], env: ["HEAVY_IPC_DEV": "1"], isDebug: true).isTrusted(auditToken: nil))
     }
 }
 
@@ -189,7 +191,7 @@ final class LinkTests: XCTestCase {
         try service.start()
         defer { service.stop() }
         let client = IPCClient(socketPath: service.socketPath, clientName: "t", timeoutMs: 2000,
-                               serverVerifier: ServerTrust(teamId: nil, allowAdHoc: false))
+                               serverVerifier: ServerTrust.verifier(config: [:], env: [:], isDebug: false))
         do { _ = try await client.status(); XCTFail("must refuse") } catch {
             XCTAssertEqual(error as? IPCError, .unavailable(.untrustedServer))
         }

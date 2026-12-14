@@ -52,10 +52,9 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
         // same order as the live menu: heavyd over IPC first, the app's own sampler otherwise
         switch fetchSync(c.link) {
         case .status(let status):
-            var seen = FirstSeen()
-            s = IPCMenu.snapshot(from: status, now: Date().timeIntervalSince1970, ncpu: ProcessInfo.processInfo.activeProcessorCount, firstSeen: &seen)
+            s = IPCMenu.snapshot(from: status, now: Date().timeIntervalSince1970, ncpu: ProcessInfo.processInfo.activeProcessorCount)
         case .unavailable(let reason):
-            c.hint = IPCMenu.hint(for: reason, heartbeatLive: false)
+            c.hint = IPCMenu.source(after: reason, heartbeatLive: false, lastAt: nil) == .legacy ? .install : .untrusted
             _ = c.sampler.tick()
             Thread.sleep(forTimeInterval: 1)
             s = c.sampler.tick()
@@ -91,8 +90,7 @@ if args.contains("--probe") {
     var result: [String: Any]
     switch fetchSync(HeavyIPCLink()) {
     case .status(let status):
-        var seen = FirstSeen()
-        let snap = IPCMenu.snapshot(from: status, now: Date().timeIntervalSince1970, ncpu: ProcessInfo.processInfo.activeProcessorCount, firstSeen: &seen)
+        let snap = IPCMenu.snapshot(from: status, now: Date().timeIntervalSince1970, ncpu: ProcessInfo.processInfo.activeProcessorCount)
         result = IPCMenu.probe(snap, source: "ipc")
     case .unavailable(let reason):
         result = ["source": "none", "reason": "\(reason)"]

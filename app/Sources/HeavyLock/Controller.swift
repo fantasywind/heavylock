@@ -18,7 +18,7 @@ final class Controller: NSObject {
     /// Talks to heavyd over its socket; while it answers the app does not read files or sample at all
     let link = HeavyIPCLink(clientVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
     /// Only touched on `queue`
-    private var firstSeen = FirstSeen()
+    private var lastIPC: (snapshot: Snapshot, at: Double)?
     var hint: DaemonHint?
     var onSettings: (() -> Void)?
     /// While the panel is open every row keeps its place: jobs are keyed by pid (a queued and a running
@@ -54,29 +54,34 @@ final class Controller: NSObject {
         }
     }
 
-    /// On `queue`. heavyd's IPC first; without it the old paths: heavyd's snapshot file, then sampling in the app.
+    /// On `queue`. IPC is the only source while heavyd is there; the old paths (snapshot file, own sampling) run
+    /// only when heavyd is absent.
     private func finishRefresh(_ outcome: LinkOutcome) {
+        let now = Date().timeIntervalSince1970
+        let ncpu = ProcessInfo.processInfo.activeProcessorCount
         let s: Snapshot
-        var failure: LinkFailure?
-        var heartbeatLive = false
+        var hint: DaemonHint?
         switch outcome {
         case .status(let status):
-            s = IPCMenu.snapshot(from: status, now: Date().timeIntervalSince1970, ncpu: ProcessInfo.processInfo.activeProcessorCount, firstSeen: &firstSeen)
+            s = IPCMenu.snapshot(from: status, now: now, ncpu: ncpu)
+            lastIPC = (s, now)
             daemonSampling = true
             sampler.releaseWriterLock()   // heavyd owns stats.db
-        case .unavailable(let reason):
-            failure = reason
-            heartbeatLive = DaemonLink.liveHeartbeat(state: sampler.state) != nil
-            if let fromDaemon = DaemonLink.snapshot(state: sampler.state) {
-                s = fromDaemon
+        case .unavailable(let failure):
+            let heartbeatLive = DaemonLink.liveHeartbeat(state: sampler.state) != nil
+            switch IPCMenu.source(after: failure, heartbeatLive: heartbeatLive, lastAt: lastIPC?.at) {
+            case .held(let held):
+                s = lastIPC?.snapshot ?? IPCMenu.placeholder(now: now, ncpu: ncpu)
+                hint = held
                 daemonSampling = true
                 sampler.releaseWriterLock()
-            } else {
+            case .legacy:
+                lastIPC = nil
                 if daemonSampling { sampler.resetBaseline(); daemonSampling = false }
                 s = sampler.tick()
+                hint = .install
             }
         }
-        let hint = IPCMenu.hint(for: failure, heartbeatLive: heartbeatLive)
         DispatchQueue.main.async { self.hint = hint; self.apply(s) }
     }
 
@@ -293,7 +298,7 @@ final class Controller: NSObject {
     }
 
     func showDetail(_ t: Task, anchorTop: CGFloat) {
-        guard let s = snap else { return }
+        guard let s = snap, t.cpu >= 0 else { return }   // IPC jobs carry no CPU or memory history to chart
         present(DetailView(t, now: s.now), anchorTop: anchorTop)
     }
 
