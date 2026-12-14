@@ -10,6 +10,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: vendored Lilas IPC matches VENDOR.json
+        run: scripts/check-lilas-ipc-vendor.sh
       - name: shellcheck
         run: |
           brew list shellcheck >/dev/null 2>&1 || brew install shellcheck
