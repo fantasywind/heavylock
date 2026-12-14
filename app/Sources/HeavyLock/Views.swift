@@ -151,8 +151,8 @@ final class SummaryView: FlippedView {
         let t0 = snap.now - 1800
         let peakQ = rows.map(\.queue).max() ?? 0
         let lines: [(String, String, ChartSpec)] = [
-            ("CPU", LF("%.1f / %d cores", snap.busy, snap.ncpu),
-             ChartSpec(points: rows.map { ($0.ts, $0.busy) }, t0: t0, t1: snap.now, ymax: Double(snap.ncpu),
+            ("CPU", snap.busy < 0 ? "—" : LF("%.1f / %d cores", snap.busy, snap.ncpu),   // negative: no sample yet
+             ChartSpec(points: rows.filter { $0.busy >= 0 }.map { ($0.ts, $0.busy) }, t0: t0, t1: snap.now, ymax: Double(snap.ncpu),
                        color: Style.cpu, limit: Double(snap.limit), axes: false)),
             (L("Memory"), snap.free < 0 ? "—" : LF("%.0f%% free", snap.free),   // negative: the source does not report memory
              ChartSpec(points: rows.filter { $0.free >= 0 }.map { ($0.ts, $0.free) }, t0: t0, t1: snap.now, ymax: 100,
