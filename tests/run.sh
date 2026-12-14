@@ -184,12 +184,72 @@ wait "$b" 2>/dev/null; rc_b=$?
 check "cancel removes queued job" '[[ $(ls "$HEAVY_HOME/queue" | wc -l) -eq 1 && $rc_b == 143 && -z "$(ls "$HEAVY_HOME/queue" | grep -- "-$(printf %07d "$b")$")" ]]' "rc=$rc_b queue=$(ls "$HEAVY_HOME/queue")"
 check "cancel refuses a pid that is not queued" '! "$HEAVY" cancel "$a" 2>/dev/null && ! "$HEAVY" cancel 999999 2>/dev/null'
 "$HEAVY" bump "$c" >/dev/null
-check "bump moves a queued job to the head" '[[ "$(ls "$HEAVY_HOME/queue" | sort | head -1)" == "0-$(printf %07d "$c")" ]]' "$(ls "$HEAVY_HOME/queue")"
+check "bump marks the job without renaming its ticket" '[[ $(ls "$HEAVY_HOME/queue" | wc -l) -eq 1 && "$(ls "$HEAVY_HOME/prio")" == *"-$(printf %07d "$c")" ]]' "$(ls "$HEAVY_HOME/queue" "$HEAVY_HOME/prio")"
 kill -TERM "$a" 2>/dev/null; wait "$a" 2>/dev/null
 wait "$c" 2>/dev/null; rc_c=$?
-check "a bumped job still starts and finishes" '[[ $rc_c == 0 && -z "$(ls "$HEAVY_HOME/queue")" ]]' "rc=$rc_c"
+check "a bumped job still starts and finishes, leaving no marker" '[[ $rc_c == 0 && -z "$(ls "$HEAVY_HOME/queue")" && -z "$(ls "$HEAVY_HOME/prio")" ]]' "rc=$rc_c"
 "$HEAVY" bump 999999 >/dev/null 2>&1
 check "bump refuses a pid that is not queued" '[[ $? == 1 ]]'
+
+fresh bumporder
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=1 HEAVY_MIN=1
+"$HEAVY" sleep 6 & a=$!
+sleep 1.5
+"$HEAVY" true & b=$!
+sleep 1.1
+"$HEAVY" true & c=$!
+sleep 1.1
+"$HEAVY" bump "$c" >/dev/null
+kill -TERM "$a" 2>/dev/null; wait "$a" 2>/dev/null; wait "$b" "$c" 2>/dev/null
+order="$(grep $'\tstart' "$HEAVY_HOME/heavy.log" | sed -n 's/.*pid=\([0-9]*\) .*/\1/p' | tr '\n' ' ')"
+check "bumped job starts before an older queued one" '[[ "$order" == "$a $c $b " ]]' "order=$order a=$a b=$b c=$c"
+
+fresh bumprace
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=1 HEAVY_MIN=1
+"$HEAVY" sleep 4 & a=$!
+sleep 1.5
+"$HEAVY" true & b=$!
+"$HEAVY" true & c=$!
+sleep 1.5
+# hammer bump on both waiters while the holder ends and the waiters are admitted
+( end=$((SECONDS + 7)); while (( SECONDS < end )); do "$HEAVY" bump "$b" >/dev/null 2>&1; "$HEAVY" bump "$c" >/dev/null 2>&1; done ) & hammer=$!
+wait "$a" "$b" "$c" 2>/dev/null; wait "$hammer"
+check "bumping while waiters are admitted leaves no ticket or marker" '[[ -z "$(ls "$HEAVY_HOME/queue")" && -z "$(ls "$HEAVY_HOME/prio")" ]]' "queue=$(ls "$HEAVY_HOME/queue") prio=$(ls "$HEAVY_HOME/prio")"
+check "both raced waiters ran" '[[ $(starts) == 3 ]]' "starts=$(starts)"
+
+fresh oldwaiter
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=1 HEAVY_MIN=1
+"$HEAVY" sleep 4 & a=$!
+sleep 1.5
+"$HEAVY" true & b=$!
+sleep 1.1
+# an older heavy wrote an empty ticket and ignores bump markers
+: >"$HEAVY_HOME/queue/1-$(printf %07d 999990)"; sleep 600 & fake=$!
+mv "$HEAVY_HOME/queue/1-$(printf %07d 999990)" "$HEAVY_HOME/queue/1-$(printf %07d "$fake")"
+out="$("$HEAVY" bump "$b" 2>&1)"; rc=$?
+check "bump refuses while an older waiter is queued" '[[ $rc == 1 && "$out" == *"older heavy"* && -z "$(ls "$HEAVY_HOME/prio")" ]]' "rc=$rc out=$out"
+kill "$fake" 2>/dev/null; wait "$fake" 2>/dev/null
+wait "$a" "$b" 2>/dev/null
+
+fresh decoy
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=1 HEAVY_MIN=1
+"$HEAVY" sleep 4 & a=$!
+sleep 1.5
+printf '#!/bin/sh\nexec sleep 30\n' >"$TMP/heavy-notes.sh"; chmod +x "$TMP/heavy-notes.sh"
+"$TMP/heavy-notes.sh" & decoy=$!
+sleep 0.3
+# forge a ticket for it with a matching start time: the process name check must still refuse
+printf 'v2 %s\n' "$(ps -o lstart= -p "$decoy" | sed 's/^ *//')" >"$HEAVY_HOME/queue/$(date +%s)-$(printf %07d "$decoy")"
+out="$("$HEAVY" cancel "$decoy" 2>&1)"; rc=$?
+check "cancel does not signal a non-heavy process whose name contains heavy" 'kill -0 "$decoy" 2>/dev/null && [[ $rc == 1 ]]' "rc=$rc out=$out"
+kill "$decoy" 2>/dev/null; wait "$decoy" 2>/dev/null
+"$HEAVY" true & b=$!
+sleep 1.1
+# a real waiter whose ticket start time does not match (pid reuse) is not signalled either
+printf 'v2 Thu Jan  1 00:00:00 1970\n' >"$HEAVY_HOME/queue/$(ls "$HEAVY_HOME/queue" | grep -- "-$(printf %07d "$b")$")"
+out="$("$HEAVY" cancel "$b" 2>&1)"; rc=$?
+check "cancel refuses when the ticket start time does not match" 'kill -0 "$b" 2>/dev/null && [[ $rc == 1 ]]' "rc=$rc out=$out"
+kill -TERM "$b" 2>/dev/null; wait "$b" 2>/dev/null; wait "$a" 2>/dev/null
 
 echo "config json and set"
 fresh cfgjson

@@ -71,6 +71,7 @@ RULES="$(cfg RULES "$HOME/.config/heavylock/rules")"
 STATE="$(cfg HOME "$HOME/.local/state/heavylock")"
 DIR="$STATE/holders"
 QDIR="$STATE/queue"
+PRIO="$STATE/prio"   # `heavy bump` markers: "<epoch>-<pid7>"; tickets are never renamed
 LOG="$STATE/heavy.log"
 
 # gate settings need the core count; hooks skip this
@@ -152,14 +153,20 @@ count_holders() {
   echo "$n $young"
 }
 
-# head of the queue (same second ordered by pid), removing tickets whose owner died
+# head of the queue: the oldest bump marker with a live ticket, else the oldest ticket (same second
+# ordered by pid). Removes tickets whose owner died and markers without a ticket.
 queue_head() {
-  local f p
+  local f p m
   for f in $(ls "$QDIR" 2>/dev/null | sort); do
     p="${f#*-}"; p="$((10#$p))"
-    if alive "$p"; then echo "$f"; return; fi
-    rm -f "$QDIR/$f"
+    alive "$p" || rm -f "$QDIR/$f"
   done
+  for m in $(ls "$PRIO" 2>/dev/null | sort); do
+    p="${m#*-}"; p="$((10#$p))"
+    f="$(ticket_of "$p")" && { echo "$f"; return; }
+    rm -f "$PRIO/$m"
+  done
+  for f in $(ls "$QDIR" 2>/dev/null | sort); do echo "$f"; return; done
 }
 
 # ---------- classification (shared by hooks and `heavy classify`) ----------
@@ -389,26 +396,61 @@ ticket_of() {
   return 1
 }
 
+# start time of a process, used to tell a waiter from a later process that reuses its pid
+proc_start() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//'; }
+
+real_path() { /usr/bin/realpath "$1" 2>/dev/null || echo "$1"; }
+
+# true when the process runs this heavy script (as `bash <path> ...` or directly through its shebang),
+# by script path: $0, or the installed `heavy` on PATH
+is_heavy_process() {
+  local args w n=0 self inst
+  args="$(ps -o args= -p "$1" 2>/dev/null)" || return 1
+  self="$(real_path "$0")"; inst="$(command -v heavy 2>/dev/null)"; [[ -n "$inst" ]] && inst="$(real_path "$inst")"
+  for w in $args; do
+    n=$((n + 1)); (( n > 2 )) && break
+    [[ -f "$w" ]] || continue
+    w="$(real_path "$w")"
+    [[ "$w" == "$self" || ( -n "$inst" && "$w" == "$inst" ) ]] && return 0
+  done
+  return 1
+}
+
+# tickets written by this version start with "v2 "; older waiters would not see a bump marker
 bump_cmd() {
-  local pid="${1:-}" t
+  local pid="${1:-}" t f
   if [[ ! "$pid" =~ ^[0-9]+$ ]]; then echo "usage: heavy bump <pid>" >&2; return 2; fi
-  t="$(ticket_of "$pid")" || { echo "heavy: pid $pid is not queued" >&2; return 1; }
-  alive "$pid" || { echo "heavy: pid $pid is not queued" >&2; return 1; }
-  # epoch 0 sorts before every real ticket; the waiter recognises its ticket by pid
-  mv -f "$QDIR/$t" "$QDIR/0-$(printf '%07d' "$pid")" || return 1
+  t="$(ticket_of "$pid")" && alive "$pid" || { echo "heavy: pid $pid is not queued" >&2; return 1; }
+  for f in $(ls "$QDIR" 2>/dev/null); do
+    if [[ "$(head -c 3 "$QDIR/$f" 2>/dev/null)" != "v2 " ]]; then
+      echo "heavy: cannot bump: queued pid $((10#${f#*-})) was started by an older heavy that ignores bump markers; wait for it or cancel it" >&2
+      return 1
+    fi
+  done
+  mkdir -p "$PRIO"
+  : >"$PRIO/$(date +%s)-$(printf '%07d' "$pid")"
+  # the waiter may have been admitted meanwhile: do not leave a marker behind
+  if ! ticket_of "$pid" >/dev/null; then rm -f "$PRIO"/*-"$(printf '%07d' "$pid")"; echo "heavy: pid $pid is not queued" >&2; return 1; fi
   log "bump  pid=$pid"
   echo "bumped pid $pid to the head of the queue"
 }
 
+# signals only a process that runs this heavy script AND whose ticket matches its start time
 cancel_cmd() {
-  local pid="${1:-}" t
+  local pid="${1:-}" t want
   if [[ ! "$pid" =~ ^[0-9]+$ ]]; then echo "usage: heavy cancel <pid>" >&2; return 2; fi
   t="$(ticket_of "$pid")" || { echo "heavy: pid $pid is not queued (only queued jobs can be cancelled)" >&2; return 1; }
-  # never signal a process that is not a waiting heavy
-  if ! alive "$pid" || [[ "$(ps -o command= -p "$pid" 2>/dev/null)" != *heavy* ]]; then
-    rm -f "$QDIR/$t"; echo "removed stale ticket for pid $pid"; return 0
+  if ! alive "$pid" || ! is_heavy_process "$pid"; then
+    rm -f "$QDIR/$t" "$PRIO"/*-"$(printf '%07d' "$pid")"
+    echo "heavy: pid $pid is not a heavy process; removed its stale ticket, nothing signalled" >&2
+    return 1
   fi
-  rm -f "$QDIR/$t"
+  want="$(sed -n '1s/^v2 //p' "$QDIR/$t" 2>/dev/null)"
+  if [[ -z "$want" || "$want" != "$(proc_start "$pid")" ]]; then
+    echo "heavy: pid $pid does not match its ticket (start time differs or ticket is from an older heavy); not signalled" >&2
+    return 1
+  fi
+  rm -f "$QDIR/$t" "$PRIO"/*-"$(printf '%07d' "$pid")"
   kill -TERM "$pid" 2>/dev/null
   log "cancel pid=$pid"
   echo "cancelled queued pid $pid"
@@ -550,22 +592,19 @@ load_gate_config
 
 # ---------- gate ----------
 
-mkdir -p "$DIR" "$QDIR"
+mkdir -p "$DIR" "$QDIR" "$PRIO"
 me=$$
 ticket="$QDIR/$(date +%s)-$(printf '%07d' "$me")"
 holder="$DIR/h-$me"
-: >"$ticket"
+printf 'v2 %s\n' "$(proc_start "$me")" >"$ticket"
 t_enq=$(date +%s)
-my_ticket() { echo "$QDIR"/*-"$(printf '%07d' "$me")"; }
-cleanup() { rm -f "$ticket" $(my_ticket); rm -rf "$holder"; }
+cleanup() { rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")"; rm -rf "$holder"; }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 while :; do
-  # `heavy bump` renames the ticket, so match on the pid part; `heavy cancel` removes it
-  head="$(queue_head)"
-  if [[ -n "$head" && "$((10#${head#*-}))" == "$me" ]]; then
+  if [[ "$(queue_head)" == "${ticket##*/}" ]]; then
     gate_state
     h="$G_HOLD"; young="$G_YOUNG"; busy="$G_BUSY"; free="$G_FREE"
     ok="$G_ADMIT"
@@ -573,7 +612,7 @@ while :; do
     if (( ok )) && mkdir "$holder" 2>/dev/null; then
       echo "$me" >"$holder/pid"
       printf '%s :: %s\n' "$PWD" "$*" >"$holder/cmd"
-      rm -f "$ticket" "$QDIR/$head"
+      rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")"
       break
       fi
   fi
