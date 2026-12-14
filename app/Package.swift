@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
-        // Vendored from the Lilas repository; change it only with sync-lilas-ipc-vendor.sh. Not linked yet.
+        // Vendored from the Lilas repository; change it only with sync-lilas-ipc-vendor.sh. Linked by HeavyIPC (heavyd).
         .package(path: "Vendor/LilasIPC"),
     ],
     targets: [
@@ -16,10 +16,21 @@ let package = Package(
             path: "Sources/HeavyCore",
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
+        // heavyd's local IPC endpoint (LilasIPC server mounted on <state>/heavyd.sock)
+        .target(
+            name: "HeavyIPC",
+            dependencies: [
+                "HeavyCore",
+                .product(name: "LilasIPC", package: "LilasIPC"),
+                .product(name: "LilasIPCServer", package: "LilasIPC"),
+            ],
+            path: "Sources/heavyd/IPC"
+        ),
         .executableTarget(
             name: "heavyd",
-            dependencies: ["HeavyCore"],
-            path: "Sources/heavyd"
+            dependencies: ["HeavyCore", "HeavyIPC"],
+            path: "Sources/heavyd",
+            exclude: ["IPC"]
         ),
         .executableTarget(
             name: "HeavyLock",
@@ -34,6 +45,11 @@ let package = Package(
             name: "HeavyCoreTests",
             dependencies: ["HeavyCore"],
             path: "Tests/HeavyCoreTests"
+        ),
+        .testTarget(
+            name: "HeavyIPCTests",
+            dependencies: ["HeavyIPC", "HeavyCore", .product(name: "LilasIPC", package: "LilasIPC")],
+            path: "Tests/HeavyIPCTests"
         ),
     ]
 )
