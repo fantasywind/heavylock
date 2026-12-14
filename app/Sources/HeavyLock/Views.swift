@@ -154,8 +154,8 @@ final class SummaryView: FlippedView {
             ("CPU", LF("%.1f / %d cores", snap.busy, snap.ncpu),
              ChartSpec(points: rows.map { ($0.ts, $0.busy) }, t0: t0, t1: snap.now, ymax: Double(snap.ncpu),
                        color: Style.cpu, limit: Double(snap.limit), axes: false)),
-            (L("Memory"), LF("%.0f%% free", snap.free),
-             ChartSpec(points: rows.map { ($0.ts, $0.free) }, t0: t0, t1: snap.now, ymax: 100,
+            (L("Memory"), snap.free < 0 ? "—" : LF("%.0f%% free", snap.free),   // negative: the source does not report memory
+             ChartSpec(points: rows.filter { $0.free >= 0 }.map { ($0.ts, $0.free) }, t0: t0, t1: snap.now, ymax: 100,
                        color: Style.mem, limit: Double(snap.min_free), axes: false)),
             (L("Queue"), "\(snap.queue.count)",
              ChartSpec(points: rows.map { ($0.ts, $0.queue) }, t0: t0, t1: snap.now, ymax: niceMax(peakQ, 5),
@@ -174,10 +174,10 @@ final class SummaryView: FlippedView {
         let st = snap.stats
         let cells: [(String, String)] = [
             (L("Running"), "\(snap.wip.count)"),
-            (L("Started (1h)"), "\(st.starts)"),
+            (L("Started (1h)"), st.starts < 0 ? "—" : "\(st.starts)"),
             (L("Median wait"), st.wait_median.map(fmtDur) ?? "—"),
             (L("Longest wait"), st.wait_max.map(fmtDur) ?? "—"),
-            (L("Failed"), "\(st.fails)"),
+            (L("Failed"), st.fails < 0 ? "—" : "\(st.fails)"),
         ]
         let colW = (W - P * 2) / CGFloat(cells.count)
         for (i, (k, v)) in cells.enumerated() {

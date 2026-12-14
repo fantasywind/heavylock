@@ -36,6 +36,16 @@ final class IPCMenuTests: XCTestCase {
         XCTAssertTrue(menu.usage.isEmpty)
     }
 
+    func testNumbersTheDaemonDoesNotShareAreMarkedUnknown() {
+        var seen = FirstSeen()
+        let menu = IPCMenu.snapshot(from: HeavyItems.status(from: daemonSnapshot(now: 1, running: [1], queued: [])), now: 1, ncpu: 8, firstSeen: &seen)
+        XCTAssertLessThan(menu.free, 0, "memory is not reported over IPC")
+        XCTAssertTrue(menu.machineRows.allSatisfy { $0.free < 0 })
+        XCTAssertLessThan(menu.stats.starts, 0)
+        XCTAssertLessThan(menu.stats.fails, 0)
+        XCTAssertEqual(menu.busy, 2.5, "values that are reported stay real")
+    }
+
     func testLateBadgeMakesTheMenuLate() {
         let now = 10_000.0
         let status = HeavyItems.status(from: daemonSnapshot(now: now, running: [1], queued: [(9, now - 700)]))
@@ -170,9 +180,25 @@ final class LinkTests: XCTestCase {
         guard case .unavailable(.untrustedServer) = await link.fetch(now: 1002) else { return XCTFail("expected a second try after the delay") }
     }
 
+    func testUntrustedServerIsRefusedByTheClientBeforeAnyRequest() async throws {
+        let state = try tempDir()
+        setenv("HEAVY_CONFIG", state + "/config", 1)
+        defer { unsetenv("HEAVY_CONFIG"); try? FileManager.default.removeItem(atPath: state) }
+        let service = HeavyIPCService(state: state, version: "t", config: HeavyConfig(values: [:], ncpu: 8),
+                                      peerVerifier: AllowAll(), env: ["HEAVY_TEST": "1"])
+        try service.start()
+        defer { service.stop() }
+        let client = IPCClient(socketPath: service.socketPath, clientName: "t", timeoutMs: 2000,
+                               serverVerifier: ServerTrust(teamId: nil, allowAdHoc: false))
+        do { _ = try await client.status(); XCTFail("must refuse") } catch {
+            XCTAssertEqual(error as? IPCError, .unavailable(.untrustedServer))
+        }
+    }
+
     func testFailureMapping() {
         XCTAssertEqual(HeavyIPCLink.failure(IPCError.unavailable(.noSocket)), .noDaemon)
         XCTAssertEqual(HeavyIPCLink.failure(IPCError.unavailable(.refused)), .noDaemon)
+        XCTAssertEqual(HeavyIPCLink.failure(IPCError.unavailable(.untrustedServer)), .untrustedServer)
         XCTAssertEqual(HeavyIPCLink.failure(IPCError.timedOut(afterMs: 1)), .transport("timedOut(afterMs: 1)"))
     }
 }

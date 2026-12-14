@@ -29,6 +29,8 @@ public enum DaemonHint: Equatable {
 public enum IPCMenu {
     public static let runningPrefix = "run-"
     public static let queuedPrefix = "queue-"
+    /// Marks a number the daemon does not share over IPC; the views show "—" for it
+    public static let unknown: Double = -1
     public static let lateBadge = "late"
     /// Same threshold as the sampler: a job that waited longer is "late"
     public static let lateAfter: Double = 600
@@ -56,7 +58,7 @@ public enum IPCMenu {
         let cap = max(metric(status, "slots.total").map { Int($0.value) } ?? 0, used, 1)
         let busyCores = metric(status, "cpu.busy")?.value ?? 0
         let series = metric(status, "cpu.busy")?.series ?? []
-        let machine = series.map { [$0.ts, $0.value, max(Double(ncpu) - $0.value, 0), 0] }
+        let machine = series.map { [$0.ts, $0.value, unknown, 0] }
 
         let jobs: [(Int, Double)] = queued.compactMap { item in
             pid(of: item).map { ($0, firstSeen.time(item.id, fallback: now)) }
@@ -76,10 +78,10 @@ public enum IPCMenu {
         }
         let waiting = jobs.map { Waiting(pid: $0.0, project: "pid \($0.0)", cmd: "", cwd: "", since: $0.1) }
         return Snapshot(
-            now: now, ncpu: ncpu, busy: busyCores, free: 100, limit: max(ncpu - 1, 1), cap: cap, min_free: 0,
+            now: now, ncpu: ncpu, busy: busyCores, free: unknown, limit: max(ncpu - 1, 1), cap: cap, min_free: 0,
             level: level, title: title, detail: detail, memHog: nil, warn: late, oldest_wait: oldest,
             warm_cores: 0, warm_secs: 0, warm_per_job: 1, machine: machine,
-            stats: Stats(starts: 0, fails: 0, wait_median: nil, wait_max: nil),
+            stats: Stats(starts: Int(unknown), fails: Int(unknown), wait_median: nil, wait_max: nil),
             wip: tasks, queue: waiting, usage: [])
     }
 

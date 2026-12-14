@@ -33,7 +33,7 @@ public final class HeavyIPCLink: @unchecked Sendable {
     private func currentClient() -> IPCClient {
         lock.withLock {
             if let client { return client }
-            let made = IPCClient(socketPath: socketPath, clientName: Self.clientName, clientVersion: clientVersion, timeoutMs: 3000)
+            let made = IPCClient(socketPath: socketPath, clientName: Self.clientName, clientVersion: clientVersion, timeoutMs: 3000, serverVerifier: trust)
             client = made
             return made
         }
@@ -50,7 +50,6 @@ public final class HeavyIPCLink: @unchecked Sendable {
     /// Verify the server, then read `status` (which carries the metrics and the job items).
     public func fetch(now: Double = Date().timeIntervalSince1970) async -> LinkOutcome {
         guard lock.withLock({ backoff.ready(at: now) }) else { return .unavailable(.backoff) }
-        if let failure = preflight() { return fail(failure, now: now) }
         do {
             let status = try await currentClient().status()
             lock.withLock { backoff.succeeded() }
@@ -60,29 +59,22 @@ public final class HeavyIPCLink: @unchecked Sendable {
         }
     }
 
-    /// nil when the server is reachable and trusted.
-    func preflight() -> LinkFailure? {
-        do { try SocketSecurity.check(path: socketPath) } catch let IPCError.unavailable(reason) {
-            return reason == .noSocket || reason == .refused ? .noDaemon : .transport("\(reason)")
-        } catch { return .transport("\(error)") }
-        switch trust.verifyServer(path: socketPath) {
-        case .trusted: return nil
-        case .untrusted: return .untrustedServer
-        case .unreachable: return .noDaemon
-        }
-    }
-
     static func failure(_ error: Error) -> LinkFailure {
         if case IPCError.unavailable(let reason) = error {
-            return reason == .noSocket || reason == .refused ? .noDaemon : .transport("\(reason)")
+            switch reason {
+            case .noSocket, .refused: return .noDaemon
+            case .untrustedServer: return .untrustedServer
+            default: return .transport("\(reason)")
+            }
         }
         return .transport("\(error)")
     }
 
     /// Run a daemon action (for example `heavy.job.bump`) on a queued job. Needs a first-party signed caller.
     public func invoke(action: String, pid: Int) async throws -> InvokeResult {
-        if let failure = preflight() { throw LinkError.unavailable(failure) }
-        return try await currentClient().invoke(action: action, args: ["pid": .number(Double(pid))])
+        do { return try await currentClient().invoke(action: action, args: ["pid": .number(Double(pid))]) }
+        catch IPCError.remote(let code, _) where code == IPCErrorCode.unauthorized { throw LinkError.notAuthorized }
+        catch { throw LinkError.unavailable(Self.failure(error)) }
     }
 
     /// Keep one subscription open and call `onEvent` for each event; reconnect with backoff when it ends.
@@ -93,13 +85,11 @@ public final class HeavyIPCLink: @unchecked Sendable {
                 var retry = Backoff()
                 while !_Concurrency.Task.isCancelled, let self {
                     let now = Date().timeIntervalSince1970
-                    if self.preflight() == nil {
-                        do {
-                            let subscription = try await self.currentClient().subscribe()
-                            retry.succeeded()
-                            for await event in subscription.events { onEvent(event) }
-                        } catch {}
-                    }
+                    do {
+                        let subscription = try await self.currentClient().subscribe()
+                        retry.succeeded()
+                        for await event in subscription.events { onEvent(event) }
+                    } catch {}
                     retry.failed(at: now)
                     try? await _Concurrency.Task.sleep(nanoseconds: UInt64(retry.delay * 1_000_000_000))
                 }
@@ -112,4 +102,8 @@ public final class HeavyIPCLink: @unchecked Sendable {
     }
 }
 
-public enum LinkError: Error, Equatable { case unavailable(LinkFailure) }
+public enum LinkError: Error, Equatable {
+    case unavailable(LinkFailure)
+    /// heavyd refused the command: this app is not a verified first-party caller
+    case notAuthorized
+}

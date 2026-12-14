@@ -1,13 +1,12 @@
-// Checks that the program on heavyd.sock is the signed heavyd before the app sends anything to it.
-// The vendored client has no server check yet; this runs the same test on its own connection (kernel peer
-// token plus SecCode requirement). When the vendored package is re-synced with the built-in verifier,
-// replace this with it and the gap between this check and the client's own connection disappears.
+// The server check heavyd's clients hand to LilasIPC: the client reads the peer's kernel audit token on its own
+// connection and asks this verifier before it sends a byte, so a program that took over the socket sees nothing.
 // SPDX-License-Identifier: MIT
 import Darwin
 import Foundation
+import LilasIPC
 import Security
 
-public struct ServerTrust: Equatable {
+public struct ServerTrust: Equatable, IPCServerVerifier {
     /// Signing identifier of the daemon binary
     public static let serverIdentifier = "heavyd"
 
@@ -64,37 +63,4 @@ public struct ServerTrust: Equatable {
         return SecCodeCheckValidity(code, [], parsed) == errSecSuccess
             && SecStaticCodeCheckValidity(staticCode, strict, parsed) == errSecSuccess
     }
-
-    /// Connect, read the peer's audit token, close. nil when the socket cannot be reached at all.
-    public static func peerToken(path: String) -> (reachable: Bool, token: Data?) {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return (false, nil) }
-        defer { close(fd) }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return (false, nil) }
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in
-            raw.copyBytes(from: bytes)
-            raw[bytes.count] = 0
-        }
-        var timeout = timeval(tv_sec: 2, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        let connected = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        guard connected == 0 else { return (false, nil) }
-        var token = Data(count: MemoryLayout<audit_token_t>.size)
-        var length = socklen_t(token.count)
-        let status = token.withUnsafeMutableBytes { getsockopt(fd, 0, 0x006, $0.baseAddress, &length) }
-        return (true, status == 0 && Int(length) == MemoryLayout<audit_token_t>.size ? token : nil)
-    }
-
-    public func verifyServer(path: String) -> ServerCheck {
-        let peer = Self.peerToken(path: path)
-        guard peer.reachable else { return .unreachable }
-        return isTrusted(auditToken: peer.token) ? .trusted : .untrusted
-    }
 }
-
-public enum ServerCheck: Equatable { case trusted, untrusted, unreachable }
