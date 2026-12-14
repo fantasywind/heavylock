@@ -1,10 +1,12 @@
 // HeavyLock: menu bar monitor for the `heavy` gate.
 //   HeavyLock                       run in the menu bar
 //   HeavyLock --snapshot <dir> [--demo] [--queued] [--memory]   render the panels to PNG files and exit
+//   HeavyLock --probe              print what the menu gets from heavyd over IPC as JSON, then exit (read only)
 //   HeavyLock --selftest            open the panel, hover the first job, print window frames and exit
 //   HeavyLock --register-login | --unregister-login   toggle launch at login (install / uninstall scripts)
 // SPDX-License-Identifier: MIT
 import HeavyCore
+import HeavyIPCClient
 import AppKit
 import SwiftUI
 
@@ -62,6 +64,28 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     NSStatusBar.system.removeStatusItem(c.statusItem)
     print("ok wip=\(s.wip.count) queue=\(s.queue.count)")
     exit(0)
+}
+
+// read-only: one status over IPC, mapped the same way the menu does, printed as JSON
+if args.contains("--probe") {
+    let link = HeavyIPCLink()
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var result: [String: Any] = [:]
+    _Concurrency.Task {
+        switch await link.fetch() {
+        case .status(let status):
+            var seen = FirstSeen()
+            let snap = IPCMenu.snapshot(from: status, now: Date().timeIntervalSince1970, ncpu: ProcessInfo.processInfo.activeProcessorCount, firstSeen: &seen)
+            result = IPCMenu.probe(snap, source: "ipc")
+        case .unavailable(let reason):
+            result = ["source": "none", "reason": "\(reason)"]
+        }
+        done.signal()
+    }
+    done.wait()
+    let data = (try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])) ?? Data()
+    print(String(decoding: data, as: UTF8.self))
+    exit(result["source"] as? String == "ipc" ? 0 : 1)
 }
 
 // used by install.sh / uninstall.sh

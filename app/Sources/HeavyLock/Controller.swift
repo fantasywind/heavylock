@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 import AppKit
 import HeavyCore
+import HeavyIPCClient
 
 final class Controller: NSObject {
     let statusItem = NSStatusBar.system.statusItem(withLength: 40)
@@ -14,6 +15,11 @@ final class Controller: NSObject {
     let sampler = Sampler()
     /// Only touched on `queue`
     private var daemonSampling = false
+    /// Talks to heavyd over its socket; while it answers the app does not read files or sample at all
+    let link = HeavyIPCLink(clientVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    /// Only touched on `queue`
+    private var firstSeen = FirstSeen()
+    var hint: DaemonHint?
     var onSettings: (() -> Void)?
     /// While the panel is open every row keeps its place: jobs are keyed by pid (a queued and a running
     /// heavy share the same pid), usage rows by project name
@@ -34,25 +40,44 @@ final class Controller: NSObject {
         statusItem.button?.image = gridIcon(running: 0, waiting: 0, ready: 8, cap: 8, tint: nil)
         statusItem.button?.imagePosition = .imageOnly
         refresh()
+        link.startEvents { [weak self] _ in self?.refresh() }   // a queue-timeout event refreshes the menu at once
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
         timer.tolerance = 0.1
         RunLoop.main.add(timer, forMode: .common)
     }
 
     func refresh() {
-        queue.async {
-            // one sampler at a time: while heavyd runs, show its snapshot and leave stats.db to it
-            let s: Snapshot
-            if let fromDaemon = DaemonLink.snapshot(state: self.sampler.state) {
-                s = fromDaemon
-                self.daemonSampling = true
-                self.sampler.releaseWriterLock()   // let heavyd write stats.db
-            } else {
-                if self.daemonSampling { self.sampler.resetBaseline(); self.daemonSampling = false }
-                s = self.sampler.tick()
-            }
-            DispatchQueue.main.async { self.apply(s) }
+        _Concurrency.Task { [weak self] in
+            guard let self else { return }
+            let outcome = await self.link.fetch()
+            self.queue.async { self.finishRefresh(outcome) }
         }
+    }
+
+    /// On `queue`. heavyd's IPC first; without it the old paths: heavyd's snapshot file, then sampling in the app.
+    private func finishRefresh(_ outcome: LinkOutcome) {
+        let s: Snapshot
+        var failure: LinkFailure?
+        var heartbeatLive = false
+        switch outcome {
+        case .status(let status):
+            s = IPCMenu.snapshot(from: status, now: Date().timeIntervalSince1970, ncpu: ProcessInfo.processInfo.activeProcessorCount, firstSeen: &firstSeen)
+            daemonSampling = true
+            sampler.releaseWriterLock()   // heavyd owns stats.db
+        case .unavailable(let reason):
+            failure = reason
+            heartbeatLive = DaemonLink.liveHeartbeat(state: sampler.state) != nil
+            if let fromDaemon = DaemonLink.snapshot(state: sampler.state) {
+                s = fromDaemon
+                daemonSampling = true
+                sampler.releaseWriterLock()
+            } else {
+                if daemonSampling { sampler.resetBaseline(); daemonSampling = false }
+                s = sampler.tick()
+            }
+        }
+        let hint = IPCMenu.hint(for: failure, heartbeatLive: heartbeatLive)
+        DispatchQueue.main.async { self.hint = hint; self.apply(s) }
     }
 
     func apply(_ s: Snapshot) {
@@ -119,6 +144,7 @@ final class Controller: NSObject {
         usageRows.onLeave = { [weak self] in self?.leaveUsage() }
         usageView = usageRows
         views.append(usageRows)
+        if let hint { views.append(HintView(IPCMenu.hintText(hint))) }
         let footer = FooterView()
         footer.onOpenLogs = { [weak self] in NSWorkspace.shared.open(URL(fileURLWithPath: self?.sampler.state ?? home)) }
         footer.onSettings = { [weak self] in self?.close(); self?.onSettings?() }

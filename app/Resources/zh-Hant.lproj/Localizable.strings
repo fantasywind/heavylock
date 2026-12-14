@@ -113,3 +113,5 @@
 "%d runs started" = "啟動 %d 次";
 "Largest memory user: %@" = "記憶體用量最大：%@";
 " · %@" = " · %@";
+"heavyd is not installed. Run heavy daemon install" = "尚未安裝 heavyd，請執行 heavy daemon install";
+"heavyd could not be verified" = "無法驗證 heavyd 的簽章";

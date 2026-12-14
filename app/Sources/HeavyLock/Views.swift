@@ -203,6 +203,21 @@ final class HeaderView: FlippedView {
     }
 }
 
+/// One line above the footer: heavyd is missing or could not be verified (the app then runs on its own)
+final class HintView: FlippedView {
+    let text: String
+    init(_ text: String) {
+        self.text = text
+        super.init(frame: NSRect(x: 0, y: 0, width: Style.panelWidth, height: 26))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirty: NSRect) {
+        NSColor.separatorColor.setFill()
+        NSRect(x: Style.pad, y: 0, width: bounds.width - Style.pad * 2, height: 1).fill()
+        drawText(text, Style.font(11), .secondaryLabelColor, x: Style.pad, y: 7, maxW: bounds.width - Style.pad * 2)
+    }
+}
+
 /// One job row: sparkline, project and command, right-aligned numbers
 final class RowView: FlippedView {
     enum Kind { case running(Task), waiting(Waiting), empty(blocked: Bool) }
