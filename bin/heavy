@@ -15,7 +15,7 @@
 #   heavy mode [off|guide|nudge|wrap|enforce]   show or set the Claude Code integration level
 #   heavy daemon install|uninstall|status [--json]
 #                             run heavyd (the headless sampler) as a launchd agent; calls /bin/launchctl
-#                             unless HEAVY_LAUNCHCTL names another, and refuses the real one under a temp HEAVY_HOME
+#                             unless HEAVY_LAUNCHCTL names another, and refuses the real one when HEAVY_TEST is set
 #   heavy shim install <tool...> | uninstall | list
 #                             machine-wide PATH shims: `pnpm test` etc. go through the gate for every
 #                             caller (people, Claude Code, other agents); light commands pass straight through
@@ -581,7 +581,7 @@ find_heavyd() {
 }
 
 daemon_cmd() {
-  local sub="${1:-}" json=0 is_tmp=0 launchctl plist_dir plist domain bin env_xml loaded=0 installed=0 running=0 pid="" age="" hb ts now
+  local sub="${1:-}" json=0 launchctl plist_dir plist domain bin env_xml loaded=0 installed=0 running=0 pid="" age="" hb ts now
   shift || true
   [[ "${1:-}" == --json ]] && json=1
   case "$sub" in
@@ -594,18 +594,14 @@ daemon_cmd() {
     echo "heavy: launchctl $launchctl is not an executable file (set HEAVY_LAUNCHCTL)" >&2
     return 2
   fi
-  # a state directory under a temporary directory means a test run: it must not reach the real launchd
-  case "$launchctl" in
-    /bin/launchctl|/usr/bin/launchctl)
-      case "$STATE/" in
-        /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*) is_tmp=1 ;;
-        *) [[ -n "${TMPDIR:-}" && "$STATE/" == "${TMPDIR%/}/"* ]] && is_tmp=1 ;;
-      esac
-      if (( is_tmp )); then
-        echo "heavy: HEAVY_HOME $STATE is a temporary directory but launchctl is the real $launchctl; refusing (set HEAVY_LAUNCHCTL to a stand-in)" >&2
-        return 2
-      fi ;;
-  esac
+  # under HEAVY_TEST=1 (the test suite) the real launchctl is never reachable, wherever HEAVY_HOME is
+  if [[ -n "${HEAVY_TEST:-}" ]]; then
+    case "$launchctl" in
+      /bin/launchctl|/usr/bin/launchctl)
+        echo "heavy: HEAVY_TEST is set but launchctl is the real $launchctl; refusing (set HEAVY_LAUNCHCTL to a stand-in)" >&2
+        return 2 ;;
+    esac
+  fi
   plist_dir="${HEAVY_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
   plist="$plist_dir/$DAEMON_LABEL.plist"
   domain="${HEAVY_LAUNCH_DOMAIN:-gui/$(id -u)}"

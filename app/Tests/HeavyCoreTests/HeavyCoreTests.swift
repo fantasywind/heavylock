@@ -154,4 +154,26 @@ final class SamplerTests: XCTestCase {
         XCTAssertGreaterThan(b.persistCount, 0)
         XCTAssertEqual(samples(), Double(a.persistCount + b.persistCount))
     }
+
+    /// A writer killed with SIGKILL cannot release anything; the kernel drops its flock, so another sampler takes over.
+    func testWriterLockPassesOnAfterSigkill() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir); unsetenv("HEAVY_HOME"); unsetenv("HEAVY_CONFIG") }
+        setenv("HEAVY_HOME", dir + "/state", 1)
+        setenv("HEAVY_CONFIG", dir + "/none", 1)
+        try FileManager.default.createDirectory(atPath: dir + "/state", withIntermediateDirectories: true)
+        let lock = DaemonLink.samplerLockPath(dir + "/state")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        p.arguments = ["-c", "import fcntl,sys,time;f=open(sys.argv[1],'w');fcntl.flock(f,fcntl.LOCK_EX);print('held',flush=True);time.sleep(60)", lock]
+        let out = Pipe()
+        p.standardOutput = out
+        try p.run()
+        _ = out.fileHandleForReading.availableData   // waits for "held"
+        let sampler = Sampler()
+        XCTAssertFalse(sampler.acquireWriterLock(), "held by the other process")
+        kill(p.processIdentifier, SIGKILL)
+        p.waitUntilExit()
+        XCTAssertTrue(sampler.acquireWriterLock(), "the lock must pass on after SIGKILL")
+    }
 }

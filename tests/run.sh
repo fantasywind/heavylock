@@ -2,6 +2,7 @@
 # Self-contained tests for bin/heavy (no dependencies). Usage: tests/run.sh
 # Each test gets an isolated HEAVY_HOME and config; CPU load is pinned with HEAVY_TEST_BUSY.
 set -u
+export HEAVY_TEST=1   # daemon commands refuse the real launchctl
 unset HEAVY_LOCK_HELD   # the suite may itself run under heavy
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HEAVY="$ROOT/bin/heavy"
@@ -311,10 +312,12 @@ export HEAVY_HEAVYD="$TMP/heavyd"
 
 for sub in install uninstall status; do
   out="$(env -u HEAVY_LAUNCHCTL "$HEAVY" daemon $sub 2>&1)"; rc=$?
-  check "daemon $sub refuses the default /bin/launchctl under a temporary HEAVY_HOME" '[[ $rc == 2 && "$out" == *"temporary directory"* && ! -e "$TMP/agents" && ! -e "$TMP/launchctl.calls" ]]' "rc=$rc $out"
+  check "daemon $sub refuses the default /bin/launchctl under HEAVY_TEST" '[[ $rc == 2 && "$out" == *HEAVY_TEST* && ! -e "$TMP/agents" && ! -e "$TMP/launchctl.calls" ]]' "rc=$rc $out"
   out="$(HEAVY_LAUNCHCTL=/bin/launchctl "$HEAVY" daemon $sub 2>&1)"; rc=$?
-  check "daemon $sub refuses an explicit /bin/launchctl under a temporary HEAVY_HOME" '[[ $rc == 2 && "$out" == *"temporary directory"* && ! -e "$TMP/agents" ]]' "rc=$rc $out"
+  check "daemon $sub refuses an explicit /bin/launchctl under HEAVY_TEST" '[[ $rc == 2 && "$out" == *HEAVY_TEST* && ! -e "$TMP/agents" ]]' "rc=$rc $out"
 done
+out="$(env -u HEAVY_LAUNCHCTL HEAVY_HOME=/var/empty/heavy-not-tmp "$HEAVY" daemon status 2>&1)"; rc=$?
+check "a non-temporary HEAVY_HOME without HEAVY_LAUNCHCTL is still refused under HEAVY_TEST" '[[ $rc == 2 && "$out" == *HEAVY_TEST* ]]' "rc=$rc $out"
 out="$(HEAVY_LAUNCHCTL=/usr/bin/launchctl "$HEAVY" daemon install 2>&1)"; rc=$?
 check "the guard covers /usr/bin/launchctl too" '[[ $rc == 2 && ! -e "$TMP/agents" ]]' "rc=$rc $out"
 check "daemon rejects unknown subcommands" '! HEAVY_LAUNCHCTL="$TMP/fake-launchctl" "$HEAVY" daemon bogus 2>/dev/null'
