@@ -178,6 +178,13 @@ exclude pnpm[[:space:]]+test:smoke
 
 `heavy status` lists running and queued jobs. While jobs are queued it adds a line with the reason, for example `waiting: memory pressure (level 2), swap 8.5/9.2 GB`. With `--json`, `blocked_by` lists the reasons as stable codes: `max-jobs`, `cpu`, `low-memory`, `memory-pressure` (empty when nothing is blocked).
 
+`heavy status --json` also reports `cwd`, `cpu` (percent) and `rss` (KB, the job's whole process tree) per running job. More machine-readable and control commands:
+
+- `heavy usage --json [--pid <pid>]`: `cpu` and `rss` of each running job (or one pid).
+- `heavy events --json [--limit <n>]`: the last n log entries (default 100) as a JSON array.
+- `heavy config --json`, `heavy config set <KEY> <value>`: read or write the settings above.
+- `heavy bump <pid>`: move a queued job to the head of the queue. `heavy cancel <pid>`: drop a queued job and stop its waiting `heavy`.
+
 Other commands: `heavy status [--json]`, `heavy classify "<cmd>"`, `heavy version`.
 
 ## The menu bar app

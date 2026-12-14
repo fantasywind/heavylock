@@ -3,8 +3,13 @@
 #
 #   heavy <command...>        run <command> once the machine has room for it
 #   heavy -- <command...>     same, for commands whose name collides with a subcommand
-#   heavy status [--json]     show running and queued jobs
-#   heavy config              show the effective configuration
+#   heavy status [--json]     show running and queued jobs (json adds cwd, cpu, rss per running job)
+#   heavy usage --json [--pid <pid>]   cpu and rss of each running job's process tree
+#   heavy events --json [--limit <n>]  the last n log entries (default 100) as a JSON array
+#   heavy config [--json]     show the effective configuration
+#   heavy config set <KEY> <value>   write a setting to the config file
+#   heavy bump <pid>          move a queued job to the head of the queue
+#   heavy cancel <pid>        remove a queued job and stop its waiting heavy process
 #   heavy hook pre|post       Claude Code hook entry point (reads hook JSON on stdin)
 #   heavy classify <command>  print heavy / light for a command line
 #   heavy mode [off|guide|nudge|wrap|enforce]   show or set the Claude Code integration level
@@ -33,7 +38,7 @@ if [[ "$SELF_NAME" != heavy* ]]; then
 elif [[ -n "${HEAVY_LOCK_HELD:-}" ]]; then
   # nested inside another heavy: run the command at once (subcommands still work as usual)
   case "${1:-}" in
-    ""|help|-h|--help|version|--version|status|config|classify|hook|mode|shim) ;;
+    ""|help|-h|--help|version|--version|status|usage|events|config|bump|cancel|classify|hook|mode|shim) ;;
     --) shift; exec "$@" ;;
     *) exec "$@" ;;
   esac
@@ -248,8 +253,11 @@ status() {
     p="$(cat "$d/pid" 2>/dev/null)"; alive "$p" || continue
     cmd="$(cat "$d/cmd" 2>/dev/null)"; since=$(stat -f %m "$d")
     if (( json )); then
+      local cwd="" cpu rss
+      [[ "$cmd" == *" :: "* ]] && cwd="${cmd%% :: *}"
+      read -r cpu rss <<<"$(proc_usage "$p")"
       (( first )) || printf ','; first=0
-      printf '{"pid":%s,"since":%s,"cmd":"%s"}' "$p" "$since" "$(json_escape "$cmd")"
+      printf '{"pid":%s,"since":%s,"cwd":"%s","cpu":%s,"rss":%s,"cmd":"%s"}' "$p" "$since" "$(json_escape "$cwd")" "${cpu:-0}" "${rss:-0}" "$(json_escape "$cmd")"
     else
       printf 'running  %6ss  pid %-6s %s\n' "$(( now - since ))" "$p" "$cmd"
     fi
@@ -293,6 +301,149 @@ status() {
   return 0
 }
 
+# prints "<cpu percent> <rss KB>" summed over a process and all its descendants
+proc_usage() {
+  ps -A -o pid=,ppid=,%cpu=,rss= 2>/dev/null | awk -v root="$1" '
+    { par[$1] = $2; cpu[$1] = $3; rss[$1] = $4; ids[++n] = $1 }
+    END {
+      for (i = 1; i <= n; i++) {
+        id = ids[i]; x = id; depth = 0
+        while (x != "" && x != 0 && depth++ < 64) { if (x == root) { c += cpu[id]; r += rss[id]; break } x = par[x] }
+      }
+      printf "%.1f %d", c, r
+    }'
+}
+
+# heavy usage --json [--pid <pid>]
+usage_cmd() {
+  local only="" d p first=1 cpu rss since found=0
+  while (( $# )); do
+    case "$1" in
+      --json) ;;
+      --pid) only="${2:-}"; shift ;;
+      *) echo "usage: heavy usage --json [--pid <pid>]" >&2; return 2 ;;
+    esac
+    shift
+  done
+  if [[ -n "$only" && ! "$only" =~ ^[0-9]+$ ]]; then echo "heavy: --pid needs a number" >&2; return 2; fi
+  printf '{"jobs":['
+  for d in "$DIR"/*/; do
+    [[ -d "$d" ]] || continue
+    p="$(cat "$d/pid" 2>/dev/null)"; alive "$p" || continue
+    [[ -z "$only" || "$p" == "$only" ]] || continue
+    found=1
+    read -r cpu rss <<<"$(proc_usage "$p")"
+    since=$(stat -f %m "$d")
+    (( first )) || printf ','; first=0
+    printf '{"pid":%s,"since":%s,"cpu":%s,"rss":%s}' "$p" "$since" "${cpu:-0}" "${rss:-0}"
+  done
+  printf ']}\n'
+  if [[ -n "$only" ]] && (( ! found )); then echo "heavy: no running job with pid $only" >&2; return 1; fi
+  return 0
+}
+
+# heavy events --json [--limit <n>]: log lines as a JSON array
+events_cmd() {
+  local limit=100
+  while (( $# )); do
+    case "$1" in
+      --json) ;;
+      --limit) limit="${2:-}"; shift ;;
+      *) echo "usage: heavy events --json [--limit <n>]" >&2; return 2 ;;
+    esac
+    shift
+  done
+  if [[ ! "$limit" =~ ^[0-9]+$ ]]; then echo "heavy: --limit needs a number" >&2; return 2; fi
+  if [[ ! -f "$LOG" ]]; then echo '[]'; return 0; fi
+  tail -n "$limit" "$LOG" | awk -F'\t' '
+    function esc(v) { gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v); gsub(/\r/, "\\r", v); gsub(/\t/, "\\t", v); return v }
+    BEGIN { printf "["; first = 1 }
+    NF >= 2 {
+      ts = $1; rest = $2
+      for (i = 3; i <= NF; i++) rest = rest "\t" $i
+      cmd = ""; cwd = ""; has_cmd = 0; has_cwd = 0
+      i = index(rest, " cmd="); if (i) { cmd = substr(rest, i + 5); rest = substr(rest, 1, i - 1); has_cmd = 1 }
+      i = index(rest, " cwd="); if (i) { cwd = substr(rest, i + 5); rest = substr(rest, 1, i - 1); has_cwd = 1 }
+      m = split(rest, tok, /[ ]+/)
+      if (!first) printf ","; first = 0
+      printf "{\"ts\":\"%s\",\"event\":\"%s\"", esc(ts), esc(tok[1])
+      for (j = 2; j <= m; j++) {
+        e = index(tok[j], "="); if (!e) continue
+        k = substr(tok[j], 1, e - 1); v = substr(tok[j], e + 1)
+        if (k == "pid" && v ~ /^[0-9]+$/) printf ",\"pid\":%s", v
+        else printf ",\"%s\":\"%s\"", esc(k), esc(v)
+      }
+      if (has_cwd) printf ",\"cwd\":\"%s\"", esc(cwd)
+      if (has_cmd) printf ",\"cmd\":\"%s\"", esc(cmd)
+      printf "}"
+    }
+    END { print "]" }'
+}
+
+# queue ticket name of a pid ("<epoch>-<pid7>"), empty when it is not queued
+ticket_of() {
+  local f
+  for f in $(ls "$QDIR" 2>/dev/null); do
+    [[ "$((10#${f#*-}))" == "$1" ]] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+bump_cmd() {
+  local pid="${1:-}" t
+  if [[ ! "$pid" =~ ^[0-9]+$ ]]; then echo "usage: heavy bump <pid>" >&2; return 2; fi
+  t="$(ticket_of "$pid")" || { echo "heavy: pid $pid is not queued" >&2; return 1; }
+  alive "$pid" || { echo "heavy: pid $pid is not queued" >&2; return 1; }
+  # epoch 0 sorts before every real ticket; the waiter recognises its ticket by pid
+  mv -f "$QDIR/$t" "$QDIR/0-$(printf '%07d' "$pid")" || return 1
+  log "bump  pid=$pid"
+  echo "bumped pid $pid to the head of the queue"
+}
+
+cancel_cmd() {
+  local pid="${1:-}" t
+  if [[ ! "$pid" =~ ^[0-9]+$ ]]; then echo "usage: heavy cancel <pid>" >&2; return 2; fi
+  t="$(ticket_of "$pid")" || { echo "heavy: pid $pid is not queued (only queued jobs can be cancelled)" >&2; return 1; }
+  # never signal a process that is not a waiting heavy
+  if ! alive "$pid" || [[ "$(ps -o command= -p "$pid" 2>/dev/null)" != *heavy* ]]; then
+    rm -f "$QDIR/$t"; echo "removed stale ticket for pid $pid"; return 0
+  fi
+  rm -f "$QDIR/$t"
+  kill -TERM "$pid" 2>/dev/null
+  log "cancel pid=$pid"
+  echo "cancelled queued pid $pid"
+}
+
+CONFIG_KEYS="MIN MAX RESERVE_CORES MIN_FREE_PCT WARM_SECS WARM_CORES POLL AGENT_MODE"
+
+config_json() {
+  local k v first=1
+  printf '{"version":"%s","config":"%s","state":"%s","cores":%s' "$HEAVY_VERSION" "$(json_escape "$HEAVY_CONFIG")" "$(json_escape "$STATE")" "$NCPU"
+  for k in $CONFIG_KEYS; do
+    case "$k" in
+      MIN) v=$MIN ;; MAX) v=$MAX ;; RESERVE_CORES) v=$RESERVE ;; MIN_FREE_PCT) v=$MIN_FREE ;;
+      WARM_SECS) v=$WARM_SECS ;; WARM_CORES) v=$WARM_CORES ;; POLL) v=$POLL ;; AGENT_MODE) v=$AGENT_MODE ;;
+    esac
+    if [[ "$v" =~ ^[0-9]+$ ]]; then printf ',"%s":%s' "$k" "$v"; else printf ',"%s":"%s"' "$k" "$(json_escape "$v")"; fi
+  done
+  printf '}\n'
+}
+
+config_set() {
+  local k="${1:-}" v="${2:-}"
+  if [[ " $CONFIG_KEYS " != *" $k "* ]]; then echo "heavy config set: key must be one of: $CONFIG_KEYS" >&2; return 2; fi
+  if [[ "$k" == AGENT_MODE ]]; then set_mode "$v"; return $?; fi
+  if [[ ! "$v" =~ ^[0-9]+$ ]]; then echo "heavy config set: $k needs a non-negative integer" >&2; return 2; fi
+  if [[ ( "$k" == MAX || "$k" == POLL ) && "$v" == 0 ]]; then echo "heavy config set: $k must be at least 1" >&2; return 2; fi
+  mkdir -p "$(dirname "$HEAVY_CONFIG")"
+  if [[ -f "$HEAVY_CONFIG" ]] && grep -qE "^[[:space:]]*$k[[:space:]]*=" "$HEAVY_CONFIG"; then
+    sed -E "s/^[[:space:]]*$k[[:space:]]*=.*/$k=$v/" "$HEAVY_CONFIG" >"$HEAVY_CONFIG.tmp" && mv -f "$HEAVY_CONFIG.tmp" "$HEAVY_CONFIG"
+  else
+    echo "$k=$v" >>"$HEAVY_CONFIG"
+  fi
+  echo "$k=$v ($HEAVY_CONFIG)"
+}
+
 show_config() {
   cat <<EOF
 version        $HEAVY_VERSION
@@ -311,7 +462,7 @@ RULES          $RULES
 EOF
 }
 
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
 
 SHIM_DIR="$(cfg SHIM_DIR "$HOME/.local/share/heavylock/shims")"
 
@@ -375,7 +526,18 @@ case "${1:-}" in
   ""|help|-h|--help) usage; exit 0 ;;
   version|--version) echo "heavy $HEAVY_VERSION"; exit 0 ;;
   status) shift; load_gate_config; status "$@"; exit $? ;;
-  config) load_gate_config; show_config; exit 0 ;;
+  usage) shift; load_gate_config; usage_cmd "$@"; exit $? ;;
+  events) shift; load_gate_config; events_cmd "$@"; exit $? ;;
+  bump) shift; bump_cmd "$@"; exit $? ;;
+  cancel) shift; cancel_cmd "$@"; exit $? ;;
+  config)
+    shift
+    case "${1:-}" in
+      set) shift; config_set "$@"; exit $? ;;
+      --json) load_gate_config; config_json; exit 0 ;;
+      "") load_gate_config; show_config; exit 0 ;;
+      *) echo "usage: heavy config [--json] | set <KEY> <value>" >&2; exit 2 ;;
+    esac ;;
   classify) shift; classify "$*"; exit 0 ;;
   hook) shift; hook "${1:-pre}" ;;
   mode) shift; set_mode "$@"; exit $? ;;
@@ -394,13 +556,16 @@ ticket="$QDIR/$(date +%s)-$(printf '%07d' "$me")"
 holder="$DIR/h-$me"
 : >"$ticket"
 t_enq=$(date +%s)
-cleanup() { rm -f "$ticket"; rm -rf "$holder"; }
+my_ticket() { echo "$QDIR"/*-"$(printf '%07d' "$me")"; }
+cleanup() { rm -f "$ticket" $(my_ticket); rm -rf "$holder"; }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 while :; do
-  if [[ "$(queue_head)" == "${ticket##*/}" ]]; then
+  # `heavy bump` renames the ticket, so match on the pid part; `heavy cancel` removes it
+  head="$(queue_head)"
+  if [[ -n "$head" && "$((10#${head#*-}))" == "$me" ]]; then
     gate_state
     h="$G_HOLD"; young="$G_YOUNG"; busy="$G_BUSY"; free="$G_FREE"
     ok="$G_ADMIT"
@@ -408,7 +573,7 @@ while :; do
     if (( ok )) && mkdir "$holder" 2>/dev/null; then
       echo "$me" >"$holder/pid"
       printf '%s :: %s\n' "$PWD" "$*" >"$holder/cmd"
-      rm -f "$ticket"
+      rm -f "$ticket" "$QDIR/$head"
       break
       fi
   fi

@@ -146,6 +146,63 @@ check "status prints no reason when the head is about to start" '[[ "$out" != *w
 kill -TERM "$b"; wait "$b" 2>/dev/null
 wait "$a"
 
+echo "status json, usage, events"
+fresh json
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
+JSONV() { /usr/bin/plutil -convert xml1 -o /dev/null - 2>/dev/null; }
+"$HEAVY" sleep 6 & a=$!
+sleep 1.5
+out="$("$HEAVY" status --json)"
+check "status json has cwd cpu rss" '[[ "$out" == *"\"cwd\":\"$PWD\""* && "$out" =~ \"cpu\":[0-9.]+ && "$out" =~ \"rss\":[0-9]+ ]] && printf "%s" "$out" | JSONV' "$out"
+out="$("$HEAVY" usage --json)"
+check "usage --json lists running jobs with cpu and rss" '[[ "$out" =~ \"cpu\":[0-9.]+ && "$out" =~ \"rss\":[1-9][0-9]* ]] && printf "%s" "$out" | JSONV' "$out"
+pid_run="$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' <<<"$out" | head -1)"
+out="$("$HEAVY" usage --json --pid "$pid_run")"
+check "usage --json --pid filters to one job" '[[ "$out" == *"\"pid\":$pid_run"* ]]' "$out"
+"$HEAVY" usage --json --pid 999999 >/dev/null 2>&1
+check "usage --json --pid fails for an unknown pid" '[[ $? == 1 ]]'
+out="$("$HEAVY" events --json)"
+check "events --json lists log entries as valid JSON" '[[ "$out" == \[\{*\"event\":\"start\"* && "$out" == *\"wait\":\"0s\"* ]] && printf "%s" "$out" | JSONV' "$out"
+out="$("$HEAVY" events --json --limit 1)"
+check "events --json honours --limit" '[[ $(grep -o "\"ts\"" <<<"$out" | wc -l) -le 1 ]]' "$out"
+wait "$a"
+fresh nolog
+check "events --json is an empty array without a log" '[[ "$("$HEAVY" events --json)" == "[]" ]]'
+
+echo "bump and cancel"
+fresh queue
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=1 HEAVY_MIN=1
+"$HEAVY" sleep 8 & a=$!
+sleep 1.5
+"$HEAVY" true & b=$!
+sleep 1.1
+"$HEAVY" true & c=$!
+sleep 1.1
+check "two jobs are queued behind the holder" '[[ $(ls "$HEAVY_HOME/queue" | wc -l) -eq 2 ]]'
+"$HEAVY" cancel "$b" >/dev/null
+wait "$b" 2>/dev/null; rc_b=$?
+check "cancel removes queued job" '[[ $(ls "$HEAVY_HOME/queue" | wc -l) -eq 1 && $rc_b == 143 && -z "$(ls "$HEAVY_HOME/queue" | grep -- "-$(printf %07d "$b")$")" ]]' "rc=$rc_b queue=$(ls "$HEAVY_HOME/queue")"
+check "cancel refuses a pid that is not queued" '! "$HEAVY" cancel "$a" 2>/dev/null && ! "$HEAVY" cancel 999999 2>/dev/null'
+"$HEAVY" bump "$c" >/dev/null
+check "bump moves a queued job to the head" '[[ "$(ls "$HEAVY_HOME/queue" | sort | head -1)" == "0-$(printf %07d "$c")" ]]' "$(ls "$HEAVY_HOME/queue")"
+kill -TERM "$a" 2>/dev/null; wait "$a" 2>/dev/null
+wait "$c" 2>/dev/null; rc_c=$?
+check "a bumped job still starts and finishes" '[[ $rc_c == 0 && -z "$(ls "$HEAVY_HOME/queue")" ]]' "rc=$rc_c"
+"$HEAVY" bump 999999 >/dev/null 2>&1
+check "bump refuses a pid that is not queued" '[[ $? == 1 ]]'
+
+echo "config json and set"
+fresh cfgjson
+out="$("$HEAVY" config --json)"
+check "config --json is valid JSON with settings" '[[ "$out" == *"\"MAX\":"* && "$out" == *"\"AGENT_MODE\":\"guide\""* ]] && printf "%s" "$out" | JSONV' "$out"
+"$HEAVY" config set MAX 3 >/dev/null
+check "config set writes the file and takes effect" '[[ "$(unset HEAVY_MAX; "$HEAVY" config --json)" == *"\"MAX\":3"* ]] && grep -q "^MAX=3$" "$HEAVY_CONFIG"'
+"$HEAVY" config set MAX 4 >/dev/null
+check "config set replaces an existing key" '[[ $(grep -c "^MAX" "$HEAVY_CONFIG") == 1 ]]'
+check "config set rejects unknown keys and bad values" '! "$HEAVY" config set BOGUS 1 2>/dev/null && ! "$HEAVY" config set MAX abc 2>/dev/null && ! "$HEAVY" config set MAX 0 2>/dev/null'
+"$HEAVY" config set AGENT_MODE nudge >/dev/null
+check "config set AGENT_MODE goes through mode validation" '[[ "$("$HEAVY" mode)" == nudge ]] && ! "$HEAVY" config set AGENT_MODE bogus 2>/dev/null'
+
 echo "mode"
 fresh mode
 "$HEAVY" mode nudge >/dev/null
