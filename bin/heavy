@@ -13,6 +13,9 @@
 #   heavy hook pre|post       Claude Code hook entry point (reads hook JSON on stdin)
 #   heavy classify <command>  print heavy / light for a command line
 #   heavy mode [off|guide|nudge|wrap|enforce]   show or set the Claude Code integration level
+#   heavy daemon install|uninstall|status [--json]
+#                             run heavyd (the headless sampler) as a launchd agent; needs HEAVY_LAUNCHCTL
+#                             (the launchctl to call, normally /bin/launchctl) and refuses to run without it
 #   heavy shim install <tool...> | uninstall | list
 #                             machine-wide PATH shims: `pnpm test` etc. go through the gate for every
 #                             caller (people, Claude Code, other agents); light commands pass straight through
@@ -38,7 +41,7 @@ if [[ "$SELF_NAME" != heavy* ]]; then
 elif [[ -n "${HEAVY_LOCK_HELD:-}" ]]; then
   # nested inside another heavy: run the command at once (subcommands still work as usual)
   case "${1:-}" in
-    ""|help|-h|--help|version|--version|status|usage|events|config|bump|cancel|classify|hook|mode|shim) ;;
+    ""|help|-h|--help|version|--version|status|usage|events|config|bump|cancel|classify|hook|mode|shim|daemon) ;;
     --) shift; exec "$@" ;;
     *) exec "$@" ;;
   esac
@@ -46,6 +49,7 @@ fi
 
 # ---------- configuration ----------
 
+HEAVY_CONFIG_FROM_ENV="${HEAVY_CONFIG:-}"   # only an explicit HEAVY_CONFIG is handed on to heavyd
 HEAVY_CONFIG="${HEAVY_CONFIG:-$HOME/.config/heavylock/config}"
 
 # config file: KEY=VALUE lines (keys as below, without the HEAVY_ prefix), read once;
@@ -554,6 +558,107 @@ set_mode() {
   echo "AGENT_MODE=$m ($HEAVY_CONFIG)"
 }
 
+# ---------- daemon (heavyd as a launchd agent) ----------
+
+DAEMON_LABEL="io.github.fantasywind.heavylock.heavyd"
+
+xml_escape() {
+  local s="$1"
+  s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"
+  printf '%s' "$s"
+}
+
+# heavyd next to this script, inside an app bundle (Contents/Resources/bin -> Contents/MacOS), or in ~/.local/bin
+find_heavyd() {
+  local self dir c
+  if [[ -n "${HEAVY_HEAVYD:-}" ]]; then echo "$HEAVY_HEAVYD"; return 0; fi
+  self="$0"; [[ -L "$self" ]] && self="$(readlink "$self")"
+  dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd -P)" || return 1
+  for c in "$dir/heavyd" "$dir/../../MacOS/heavyd" "$HOME/.local/bin/heavyd"; do
+    if [[ -x "$c" && ! -d "$c" ]]; then echo "$(cd "$(dirname "$c")" && pwd -P)/$(basename "$c")"; return 0; fi
+  done
+  return 1
+}
+
+daemon_cmd() {
+  local sub="${1:-}" json=0 plist_dir plist domain bin env_xml loaded=0 installed=0 running=0 pid="" age="" hb ts now
+  shift || true
+  [[ "${1:-}" == --json ]] && json=1
+  case "$sub" in
+    install|uninstall|status) ;;
+    *) echo "usage: heavy daemon install|uninstall|status [--json]" >&2; return 2 ;;
+  esac
+  # launchctl is only ever reached through HEAVY_LAUNCHCTL, so a test cannot touch the real launchd by accident
+  if [[ -z "${HEAVY_LAUNCHCTL:-}" ]]; then
+    echo "heavy: HEAVY_LAUNCHCTL is not set; refusing to run (set it to the launchctl to use, e.g. /bin/launchctl)" >&2
+    return 2
+  fi
+  if [[ ! -x "$HEAVY_LAUNCHCTL" || -d "$HEAVY_LAUNCHCTL" ]]; then
+    echo "heavy: HEAVY_LAUNCHCTL=$HEAVY_LAUNCHCTL is not an executable file" >&2
+    return 2
+  fi
+  plist_dir="${HEAVY_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
+  plist="$plist_dir/$DAEMON_LABEL.plist"
+  domain="${HEAVY_LAUNCH_DOMAIN:-gui/$(id -u)}"
+
+  case "$sub" in
+    install)
+      bin="$(find_heavyd)" || { echo "heavy: heavyd not found (build it, or set HEAVY_HEAVYD=/path/to/heavyd)" >&2; return 1; }
+      [[ -x "$bin" && ! -d "$bin" ]] || { echo "heavy: $bin is not an executable file" >&2; return 1; }
+      mkdir -p "$plist_dir" "$STATE"
+      # the daemon follows the same state directory and config file as this heavy
+      env_xml=""
+      [[ -n "${HEAVY_HOME:-}" ]] && env_xml="$env_xml    <key>HEAVY_HOME</key><string>$(xml_escape "$HEAVY_HOME")</string>"$'\n'
+      [[ -n "$HEAVY_CONFIG_FROM_ENV" ]] && env_xml="$env_xml    <key>HEAVY_CONFIG</key><string>$(xml_escape "$HEAVY_CONFIG")</string>"$'\n'
+      {
+        echo '<?xml version="1.0" encoding="UTF-8"?>'
+        echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+        echo '<plist version="1.0"><dict>'
+        echo "  <key>Label</key><string>$DAEMON_LABEL</string>"
+        echo "  <key>ProgramArguments</key><array><string>$(xml_escape "$bin")</string></array>"
+        if [[ -n "$env_xml" ]]; then echo "  <key>EnvironmentVariables</key><dict>"; printf '%s' "$env_xml"; echo "  </dict>"; fi
+        echo "  <key>RunAtLoad</key><true/>"
+        echo "  <key>KeepAlive</key><true/>"
+        echo "  <key>ProcessType</key><string>Background</string>"
+        echo "  <key>StandardOutPath</key><string>$(xml_escape "$STATE/heavyd.log")</string>"
+        echo "  <key>StandardErrorPath</key><string>$(xml_escape "$STATE/heavyd.log")</string>"
+        echo '</dict></plist>'
+      } >"$plist.tmp" && mv -f "$plist.tmp" "$plist" || { echo "heavy: cannot write $plist" >&2; return 1; }
+      "$HEAVY_LAUNCHCTL" bootout "$domain/$DAEMON_LABEL" >/dev/null 2>&1
+      if ! "$HEAVY_LAUNCHCTL" bootstrap "$domain" "$plist"; then
+        echo "heavy: launchctl bootstrap failed; the plist is at $plist" >&2
+        return 1
+      fi
+      echo "heavyd installed: $plist (state $STATE)" ;;
+    uninstall)
+      "$HEAVY_LAUNCHCTL" bootout "$domain/$DAEMON_LABEL" >/dev/null 2>&1
+      rm -f "$plist" "$plist.tmp"
+      echo "heavyd uninstalled: $plist removed" ;;
+    status)
+      [[ -f "$plist" ]] && installed=1
+      "$HEAVY_LAUNCHCTL" print "$domain/$DAEMON_LABEL" >/dev/null 2>&1 && loaded=1
+      hb="$STATE/heavyd.json"
+      if [[ -f "$hb" ]]; then
+        pid="$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$hb")"
+        ts="$(sed -n 's/.*"ts":\([0-9.e+-]*\).*/\1/p' "$hb")"
+        now="$(date +%s)"
+        [[ -n "$ts" ]] && age="$(awk -v n="$now" -v t="$ts" 'BEGIN { a = n - t; printf "%d", (a < 0 ? 0 : a) }')"
+        if [[ -n "$pid" && -n "$age" ]] && (( age <= 5 )) && alive "$pid"; then running=1; fi
+      fi
+      if (( json )); then
+        printf '{"label":"%s","plist":"%s","installed":%s,"loaded":%s,"running":%s,"pid":%s,"heartbeat_age":%s,"state":"%s"}\n' \
+          "$DAEMON_LABEL" "$(json_escape "$plist")" "$( ((installed)) && echo true || echo false)" "$( ((loaded)) && echo true || echo false)" \
+          "$( ((running)) && echo true || echo false)" "${pid:-null}" "${age:-null}" "$(json_escape "$STATE")"
+      else
+        echo "label      $DAEMON_LABEL"
+        echo "plist      $plist ($( ((installed)) && echo present || echo absent))"
+        echo "launchd    $( ((loaded)) && echo loaded || echo "not loaded")"
+        if (( running )); then echo "heartbeat  pid $pid, ${age}s ago (sampling)"; else echo "heartbeat  none (the app samples by itself)"; fi
+        echo "state      $STATE"
+      fi ;;
+  esac
+}
+
 # ---------- shim mode ----------
 
 if [[ -n "${SHIM_TOOL:-}" ]]; then
@@ -584,6 +689,7 @@ case "${1:-}" in
   hook) shift; hook "${1:-pre}" ;;
   mode) shift; set_mode "$@"; exit $? ;;
   shim) shift; shim "$@"; exit $? ;;
+  daemon) shift; daemon_cmd "$@"; exit $? ;;
   --) shift ;;
 esac
 [[ $# -gt 0 ]] || { usage; exit 2; }

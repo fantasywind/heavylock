@@ -288,6 +288,59 @@ check "shim inside the gate does not queue again" '[[ "$out" == "real pnpm test 
 check "shim uninstall removes the links" '[[ ! -e "$TMP/shims" ]]' "$(ls -la "$TMP/shims" 2>&1)"
 unset HEAVY_SHIM_DIR
 
+echo "daemon"
+fresh daemon
+la_before="$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E 'lilas|heavy|waitboard')"
+export HEAVY_LAUNCH_AGENTS_DIR="$TMP/agents" HEAVY_LAUNCH_DOMAIN="gui/0000"
+unset HEAVY_LAUNCHCTL
+# a stand-in launchctl: records every call, remembers whether the job is loaded
+cat >"$TMP/fake-launchctl" <<FAKE
+#!/bin/bash
+echo "\$*" >>"$TMP/launchctl.calls"
+case "\$1" in
+  bootstrap) : >"$TMP/loaded" ;;
+  bootout) rm -f "$TMP/loaded" ;;
+  print) [[ -f "$TMP/loaded" ]] ;;
+esac
+FAKE
+chmod +x "$TMP/fake-launchctl"
+printf '#!/bin/sh\nexit 0\n' >"$TMP/heavyd"; chmod +x "$TMP/heavyd"
+export HEAVY_HEAVYD="$TMP/heavyd"
+
+for sub in install uninstall status; do
+  out="$("$HEAVY" daemon $sub 2>&1)"; rc=$?
+  check "daemon $sub refuses without HEAVY_LAUNCHCTL" '[[ $rc == 2 && "$out" == *HEAVY_LAUNCHCTL* && ! -e "$TMP/agents" && ! -e "$TMP/launchctl.calls" ]]' "rc=$rc $out"
+done
+check "daemon rejects unknown subcommands" '! HEAVY_LAUNCHCTL="$TMP/fake-launchctl" "$HEAVY" daemon bogus 2>/dev/null'
+check "daemon refuses a launchctl that is not an executable" '! HEAVY_LAUNCHCTL="$TMP/nope" "$HEAVY" daemon status 2>/dev/null'
+
+export HEAVY_LAUNCHCTL="$TMP/fake-launchctl"
+out="$("$HEAVY" daemon status 2>&1)"
+check "status before install reports nothing installed" '[[ "$out" == *"plist"*absent* && "$out" == *"not loaded"* ]]' "$out"
+out="$("$HEAVY" daemon install 2>&1)"; rc=$?
+plist="$TMP/agents/io.github.fantasywind.heavylock.heavyd.plist"
+check "install writes the plist into the given directory" '[[ $rc == 0 && -f "$plist" ]]' "rc=$rc $out"
+check "plist is valid and runs heavyd with KeepAlive" 'plutil -lint "$plist" >/dev/null && [[ "$(plutil -extract ProgramArguments.0 raw "$plist")" == "$TMP/heavyd" && "$(plutil -extract KeepAlive raw "$plist")" == true ]]'
+check "plist hands HEAVY_HOME to the daemon" '[[ "$(plutil -extract EnvironmentVariables.HEAVY_HOME raw "$plist")" == "$HEAVY_HOME" ]]'
+check "plist logs into the state directory" '[[ "$(plutil -extract StandardOutPath raw "$plist")" == "$HEAVY_HOME/heavyd.log" ]]'
+check "install boots out then bootstraps the job" '[[ "$(sed -n 2p "$TMP/launchctl.calls")" == "bootout gui/0000/io.github.fantasywind.heavylock.heavyd" && "$(sed -n 3p "$TMP/launchctl.calls")" == "bootstrap gui/0000 $plist" ]]' "$(cat "$TMP/launchctl.calls")"
+check "install leaves the real LaunchAgents directory alone" '[[ "$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E "lilas|heavy|waitboard")" == "$la_before" ]]'
+out="$("$HEAVY" daemon status 2>&1)"
+check "status sees the plist and the loaded job" '[[ "$out" == *present* && "$out" == *"launchd    loaded"* && "$out" == *"none (the app"* ]]' "$out"
+mkdir -p "$HEAVY_HOME"
+printf '{"pid":%s,"ts":%s,"version":"t"}' "$$" "$(date +%s)" >"$HEAVY_HOME/heavyd.json"
+out="$("$HEAVY" daemon status --json 2>&1)"
+check "status --json reports a fresh heartbeat" '[[ "$out" == *"\"installed\":true"* && "$out" == *"\"loaded\":true"* && "$out" == *"\"running\":true"* && "$out" == *"\"pid\":$$"* ]]' "$out"
+printf '{"pid":%s,"ts":%s,"version":"t"}' "$$" "$(( $(date +%s) - 60 ))" >"$HEAVY_HOME/heavyd.json"
+out="$("$HEAVY" daemon status --json 2>&1)"
+check "a stale heartbeat is not running" '[[ "$out" == *"\"running\":false"* ]]' "$out"
+out="$("$HEAVY" daemon uninstall 2>&1)"; rc=$?
+check "uninstall boots the job out and removes the plist" '[[ $rc == 0 && ! -e "$plist" && ! -e "$TMP/loaded" && "$(tail -1 "$TMP/launchctl.calls")" == "bootout gui/0000/io.github.fantasywind.heavylock.heavyd" ]]' "rc=$rc $out"
+out="$(HEAVY_HEAVYD="$TMP/missing" "$HEAVY" daemon install 2>&1)"; rc=$?
+check "install fails cleanly when heavyd is missing" '[[ $rc == 1 && ! -e "$plist" ]]' "rc=$rc $out"
+check "the real LaunchAgents directory is unchanged after the daemon tests" '[[ "$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E "lilas|heavy|waitboard")" == "$la_before" ]]'
+unset HEAVY_LAUNCHCTL HEAVY_LAUNCH_AGENTS_DIR HEAVY_LAUNCH_DOMAIN HEAVY_HEAVYD
+
 rm -rf "$TMP"
 echo
 echo "$pass passed, $fail failed"
