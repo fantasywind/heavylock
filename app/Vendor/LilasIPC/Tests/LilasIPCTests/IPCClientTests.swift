@@ -38,6 +38,29 @@ final class IPCClientTests: XCTestCase {
         XCTAssertTrue(set.ok)
     }
 
+    func testTelemetrySendsTheViewParamsAndKeepsThePartialFlag() async throws {
+        let server = try start { connection in
+            defer { connection.close() }
+            while let line = connection.readLine() {
+                let request = ((try? JSONSerialization.jsonObject(with: line)) as? [String: Any]) ?? [:]
+                let id = request["id"] ?? 1
+                if request["method"] as? String == "hello" {
+                    connection.write(#"{"jsonrpc":"2.0","id":\#(id),"result":{"tool":"lilas","version":"1.0.0","protocol":"1.0"}}"#)
+                    continue
+                }
+                let params = (request["params"] as? [String: Any]) ?? [:]
+                let echoed = ["view", "chart", "range", "loop"].compactMap { key in (params[key] as? String).map { "\(key)=\($0)" } }
+                    .joined(separator: ",")
+                connection.write(
+                    #"{"jsonrpc":"2.0","id":\#(id),"result":{"health":"ok","summary":"\#(echoed)","metrics":[{"name":"telemetry.kpi.wakesToday","value":3,"series":[{"ts":1,"value":2},{"ts":2,"value":3,"partial":true}]}],"items":[]}}"#
+                )
+            }
+        }
+        let result = try await client(server).telemetry(chart: "kpi", range: "7d")
+        XCTAssertEqual(result.summary, "view=telemetry,chart=kpi,range=7d")
+        XCTAssertEqual(result.metrics.first?.series?.map(\.partial), [nil, true])
+    }
+
     func testMajorMismatchDegrades() async throws {
         let server = try start { connection in
             defer { connection.close() }

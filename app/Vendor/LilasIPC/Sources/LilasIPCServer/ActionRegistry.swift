@@ -38,7 +38,7 @@ public final class ActionRegistry: @unchecked Sendable {
     /// is split by direction: only `-sync` is high, `-local` is a normal write.
     public static let highRiskActions: Set<String> = [
         "approval.approve", "assistant.outbound.approve", "line.mode.switch-sync",
-        "line.pairing.approve", "secret.import", "setup.leftovers.purge",
+        "line.pairing.approve", "recording.discard", "secret.import", "setup.leftovers.purge",
     ]
 
     public enum RegistrationError: Error, Equatable {

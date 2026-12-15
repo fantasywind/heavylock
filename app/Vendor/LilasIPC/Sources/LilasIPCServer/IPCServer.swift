@@ -17,6 +17,9 @@ public struct IPCServerConfiguration: Sendable {
     public var maxConnections: Int
     public var maxSubscriptionsPerConnection: Int
     public var writeTimeoutMs: Int
+    /// A request line must be complete this long after its first byte; a
+    /// client that trickles bytes (slowloris) is dropped.
+    public var requestDeadlineMs: Int
 
     public init(
         tool: String,
@@ -32,7 +35,8 @@ public struct IPCServerConfiguration: Sendable {
         idleTimeoutMs: Int = 60_000,
         maxConnections: Int = 32,
         maxSubscriptionsPerConnection: Int = 4,
-        writeTimeoutMs: Int = 5_000
+        writeTimeoutMs: Int = 5_000,
+        requestDeadlineMs: Int = 10_000
     ) {
         self.tool = tool
         self.version = version
@@ -48,6 +52,7 @@ public struct IPCServerConfiguration: Sendable {
         self.maxConnections = maxConnections
         self.maxSubscriptionsPerConnection = maxSubscriptionsPerConnection
         self.writeTimeoutMs = writeTimeoutMs
+        self.requestDeadlineMs = requestDeadlineMs
     }
 }
 
@@ -269,11 +274,21 @@ public final class IPCServer: @unchecked Sendable {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         var idleSince = DispatchTime.now().uptimeNanoseconds
+        // When the oldest unfinished line began; nil while the buffer is empty.
+        var partialSince: UInt64?
+        func overDeadline() -> Bool {
+            guard let started = partialSince else { return false }
+            return (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000 > UInt64(configuration.requestDeadlineMs)
+        }
         while !isStopped {
             var poller = pollfd(fd: connection.fd, events: Int16(POLLIN), revents: 0)
             let ready = poll(&poller, 1, 200)
             if ready < 0 && errno != EINTR { return }
             if ready <= 0 {
+                if overDeadline() {
+                    respondError(connection, id: nil, code: IPCErrorCode.invalidRequest, message: "Request timed out")
+                    return
+                }
                 let idleMs = (DispatchTime.now().uptimeNanoseconds - idleSince) / 1_000_000
                 if idleMs > UInt64(configuration.idleTimeoutMs), !connection.hasSubscriptions { return }
                 continue
@@ -285,8 +300,11 @@ public final class IPCServer: @unchecked Sendable {
                 return
             }
             idleSince = DispatchTime.now().uptimeNanoseconds
+            if buffer.isEmpty { partialSince = DispatchTime.now().uptimeNanoseconds }
             buffer.append(contentsOf: chunk[0..<count])
+            var lineFinished = false
             while let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+                lineFinished = true
                 let line = Data(buffer[buffer.startIndex..<newline])
                 buffer = Data(buffer[buffer.index(after: newline)...])
                 guard line.count <= configuration.maxRequestBytes else {
@@ -299,6 +317,16 @@ public final class IPCServer: @unchecked Sendable {
             if buffer.count > configuration.maxRequestBytes {
                 respondError(connection, id: nil, code: IPCErrorCode.invalidRequest, message: "Request too large")
                 return
+            }
+            if buffer.isEmpty {
+                partialSince = nil
+            } else {
+                // A line finished above restarts the clock for what is left.
+                if lineFinished { partialSince = DispatchTime.now().uptimeNanoseconds }
+                if overDeadline() {
+                    respondError(connection, id: nil, code: IPCErrorCode.invalidRequest, message: "Request timed out")
+                    return
+                }
             }
         }
     }

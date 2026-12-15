@@ -4,6 +4,7 @@
     "assistant.outbound.approve",
     "line.mode.switch-sync",
     "line.pairing.approve",
+    "recording.discard",
     "secret.import",
     "setup.leftovers.purge"
   ],

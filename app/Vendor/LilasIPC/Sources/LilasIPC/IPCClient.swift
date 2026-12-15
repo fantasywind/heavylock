@@ -103,6 +103,15 @@ public final class IPCClient: @unchecked Sendable {
         try await call(IPCProtocol.Method.status, params: EmptyParams(), readLevel: true)
     }
 
+    /// Read-level: one telemetry chart as metrics with series
+    /// (`status {view: "telemetry", chart, range, loop}`).
+    public func telemetry(chart: String, range: String? = nil, loop: String? = nil) async throws -> StatusResult {
+        try await call(
+            IPCProtocol.Method.status,
+            params: StatusParams(view: "telemetry", chart: chart, range: range, loop: loop), readLevel: true
+        )
+    }
+
     /// Write-level: the peer needs a Team-ID-signed caller or a paired token.
     public func invoke(
         action: String, args: [String: IPCScalar]? = nil, confirm: Bool? = nil

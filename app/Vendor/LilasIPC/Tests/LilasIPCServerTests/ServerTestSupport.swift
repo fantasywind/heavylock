@@ -65,6 +65,12 @@ final class RawClient {
 
     deinit { close(fd) }
 
+    /// Raw bytes, no newline added.
+    func send(partial text: String) {
+        let data = Array(text.utf8)
+        _ = data.withUnsafeBytes { write(fd, $0.baseAddress!, data.count) }
+    }
+
     func send(_ text: String) {
         let data = Array((text + "\n").utf8)
         _ = data.withUnsafeBytes { write(fd, $0.baseAddress!, data.count) }
@@ -110,7 +116,8 @@ final class ServerFixture {
         authorizer: Authorizer = ReadOnlyAuthorizer(),
         verifier: PeerVerifier = DenyAllPeerVerifier(),
         rateLimiter: RateLimiter = RateLimiter(),
-        audit extraAudit: AuditLog? = nil
+        audit extraAudit: AuditLog? = nil,
+        requestDeadlineMs: Int = 10_000
     ) throws {
         directory = try makeSocketDirectory()
         socketPath = directory + "/s.sock"
@@ -133,7 +140,8 @@ final class ServerFixture {
             tool: "test-daemon", version: "1.2.3", registry: registry, authorizer: authorizer,
             peerVerifier: verifier,
             status: { StatusResult(health: .ok, summary: "all good") },
-            config: StubConfig(), audit: sink, rateLimiter: rateLimiter
+            config: StubConfig(), audit: sink, rateLimiter: rateLimiter,
+            requestDeadlineMs: requestDeadlineMs
         ))
         try server.listen(path: socketPath)
     }

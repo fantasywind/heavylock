@@ -426,6 +426,34 @@ struct AllowAllAuthorizer: Authorizer {
     func authorize(_ request: AuthRequest) -> AuthDecision { .allowed(.verifiedPeer) }
 }
 
+final class SlowClientTests: XCTestCase {
+    func testSlowClientIsDropped() throws {
+        let fixture = try ServerFixture(requestDeadlineMs: 300)
+        defer { fixture.stop() }
+        let slow = try fixture.client()
+        // Trickle a never-finished line: each byte arrives well inside the idle
+        // timeout, so only the whole-request deadline can end it.
+        for _ in 0..<12 {
+            slow.send(partial: "{")
+            usleep(60_000)
+        }
+        let reply = slow.readJSON(timeoutMs: 2000)
+        XCTAssertEqual(errorCode(reply), IPCErrorCode.invalidRequest)
+        XCTAssertNil(slow.readJSON(timeoutMs: 1000), "the connection is closed after the error")
+        // A prompt client on the same server is unaffected.
+        XCTAssertEqual(try fixture.client().call(1, "hello")?["result"] != nil, true)
+    }
+
+    func testPromptRequestSurvivesAfterSlowStart() throws {
+        let fixture = try ServerFixture(requestDeadlineMs: 2000)
+        defer { fixture.stop() }
+        let client = try fixture.client()
+        XCTAssertNotNil(client.call(1, "hello")?["result"])
+        usleep(300_000)
+        XCTAssertNotNil(client.call(2, "status")?["result"])
+    }
+}
+
 final class HighRiskActionListTests: XCTestCase {
     private struct Golden: Decodable {
         let highRisk: [String]

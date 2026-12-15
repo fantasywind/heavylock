@@ -127,10 +127,13 @@ extension IPCScalar: ExpressibleByStringLiteral, ExpressibleByBooleanLiteral,
 public struct MetricPoint: Codable, Equatable, Sendable {
     public let ts: Double
     public let value: Double
+    /// The point is today (or the current hour) and still filling up.
+    public let partial: Bool?
 
-    public init(ts: Double, value: Double) {
+    public init(ts: Double, value: Double, partial: Bool? = nil) {
         self.ts = ts
         self.value = value
+        self.partial = partial
     }
 }
 
@@ -252,6 +255,22 @@ public struct CapabilityAction: Codable, Equatable, Sendable {
 
 public struct EmptyParams: Codable, Equatable, Sendable {
     public init() {}
+}
+
+/// `status` params of the telemetry view; every field is optional because the plain
+/// status call sends none of them.
+public struct StatusParams: Codable, Equatable, Sendable {
+    public let view: String?
+    public let chart: String?
+    public let range: String?
+    public let loop: String?
+
+    public init(view: String? = nil, chart: String? = nil, range: String? = nil, loop: String? = nil) {
+        self.view = view
+        self.chart = chart
+        self.range = range
+        self.loop = loop
+    }
 }
 
 public struct HelloParams: Codable, Equatable, Sendable {
