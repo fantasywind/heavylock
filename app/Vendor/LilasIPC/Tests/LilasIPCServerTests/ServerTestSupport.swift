@@ -98,7 +98,7 @@ func errorCode(_ response: [String: Any]?) -> Int? {
 }
 
 /// An IPC server on a private socket with a recording audit and a registry
-/// holding a normal action, a scoped action and one provisional high-risk one.
+/// holding a normal action, a scoped action and one high-risk one.
 final class ServerFixture {
     let directory: String
     let socketPath: String
@@ -121,8 +121,8 @@ final class ServerFixture {
             return ActionOutcome(ok: true, summary: "paused \(args.count) args")
         }
         try registry.registerAction(CapabilityAction(id: "loop.resume")) { _ in ActionOutcome(ok: true) }
-        try registry.registerAction(CapabilityAction(id: "pairing.revoke", risk: .high)) { _ in
-            ran.mutate { $0.append("pairing.revoke") }
+        try registry.registerAction(CapabilityAction(id: "approval.approve", risk: .high)) { _ in
+            ran.mutate { $0.append("approval.approve") }
             return ActionOutcome(ok: true)
         }
         try registry.registerAction(CapabilityAction(id: "loop.long")) { _ in

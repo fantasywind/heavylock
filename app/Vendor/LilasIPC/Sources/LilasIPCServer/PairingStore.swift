@@ -104,7 +104,7 @@ public struct PairingAuthorizer: Authorizer {
 
     public init(
         store: PairingStore,
-        highRiskActions: Set<String> = ActionRegistry.provisionalHighRiskActions,
+        highRiskActions: Set<String> = ActionRegistry.highRiskActions,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.store = store

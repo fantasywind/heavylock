@@ -1,0 +1,16 @@
+{
+  "highRisk": [
+    "approval.approve",
+    "assistant.outbound.approve",
+    "line.mode.switch-sync",
+    "line.pairing.approve",
+    "secret.import",
+    "setup.leftovers.purge"
+  ],
+  "downgradedToNormal": [
+    "heavy.job.cancel",
+    "pairing.revoke",
+    "assistant.disable",
+    "line.mode.switch-local"
+  ]
+}

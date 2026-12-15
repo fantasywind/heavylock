@@ -89,7 +89,7 @@ public final class HeavyIPCService: @unchecked Sendable {
             let target = try pid(args)
             return outcome { try control.bump(pid: target) }
         }
-        try? registry.registerAction(CapabilityAction(id: "heavy.job.cancel", title: "Cancel a queued job", risk: .high)) { args in
+        try? registry.registerAction(CapabilityAction(id: "heavy.job.cancel", title: "Cancel a queued job")) { args in
             let target = try pid(args)
             return outcome { try control.cancel(pid: target) }
         }

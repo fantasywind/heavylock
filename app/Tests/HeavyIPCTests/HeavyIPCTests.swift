@@ -196,7 +196,7 @@ final class ServiceIntegrationTests: XCTestCase {
         let caps = try await client.capabilities()
         XCTAssertEqual(caps.methods, IPCProtocol.Method.all)
         XCTAssertEqual(Set(caps.metrics), ["slots.used", "slots.total", "queue.length", "cpu.busy"])
-        XCTAssertEqual(caps.actions.first { $0.id == "heavy.job.cancel" }?.risk, .high)
+        XCTAssertEqual(caps.actions.first { $0.id == "heavy.job.cancel" }?.risk, .normal)
         XCTAssertEqual(caps.eventTypes, ["heavy.queue.timeout"])
         let status = try await client.status()
         XCTAssertEqual(status.metrics.first { $0.name == "slots.total" }?.value, 4)
@@ -209,16 +209,15 @@ final class ServiceIntegrationTests: XCTestCase {
         XCTAssertEqual(values["MAX"], HeavyConfigProvider.read(HeavyConfig.load())["MAX"])
     }
 
-    func testVerifiedClientBumpsAndCancelNeedsConfirm() async throws {
+    func testVerifiedClientBumpsAndCancelRunsWithoutConfirm() async throws {
         let (service, state) = try make(verifier: .verified(VerifiedPeer(identifier: HeavyIPCService.appIdentifier, teamId: "TEAM")))
         defer { finish(service, state) }
         let client = IPCClient(socketPath: service.socketPath, clientName: "test")
         // pid 9 is not queued: the action runs and reports failure instead of throwing
         let bump = try await client.invoke(action: "heavy.job.bump", args: ["pid": 9])
         XCTAssertFalse(bump.ok)
-        do { _ = try await client.invoke(action: "heavy.job.cancel", args: ["pid": 9]); XCTFail("no confirm") }
-        catch IPCError.remote(let code, _) { XCTAssertEqual(code, IPCErrorCode.confirmationRequired) }
-        let cancel = try await client.invoke(action: "heavy.job.cancel", args: ["pid": 9], confirm: true)
+        // cancel is a normal write: a signed peer needs no confirm
+        let cancel = try await client.invoke(action: "heavy.job.cancel", args: ["pid": 9])
         XCTAssertFalse(cancel.ok)
         let set = try await client.configSet(values: ["MAX": 3])
         XCTAssertEqual(set.values["MAX"], .number(3))

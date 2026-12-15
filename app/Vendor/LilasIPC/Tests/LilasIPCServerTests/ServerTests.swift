@@ -57,10 +57,10 @@ final class ServerAuthorizationTests: XCTestCase {
         )
         defer { verified.stop() }
         let client = try verified.client()
-        XCTAssertEqual(errorCode(client.call(1, "invoke", ["action": "pairing.revoke"])), IPCErrorCode.confirmationRequired)
+        XCTAssertEqual(errorCode(client.call(1, "invoke", ["action": "approval.approve"])), IPCErrorCode.confirmationRequired)
         XCTAssertEqual(verified.ran.current, [])
-        XCTAssertNotNil(client.call(2, "invoke", ["action": "pairing.revoke", "confirm": true])?["result"])
-        XCTAssertEqual(verified.ran.current, ["pairing.revoke"])
+        XCTAssertNotNil(client.call(2, "invoke", ["action": "approval.approve", "confirm": true])?["result"])
+        XCTAssertEqual(verified.ran.current, ["approval.approve"])
     }
 
     func testPairedTokenCanInvokeWithinScope() throws {
@@ -71,7 +71,7 @@ final class ServerAuthorizationTests: XCTestCase {
         let nowMs = Date().timeIntervalSince1970 * 1000
         let path = try writePairings([
             PairingRecord(
-                id: "p1", label: "t", hash: PairingToken.hash(token), scopes: ["loop.pause", "pairing.revoke"],
+                id: "p1", label: "t", hash: PairingToken.hash(token), scopes: ["loop.pause", "approval.approve"],
                 createdAt: nowMs - 1000, expiresAt: nowMs + 3_600_000
             ),
         ], in: directory)
@@ -89,7 +89,7 @@ final class ServerAuthorizationTests: XCTestCase {
         XCTAssertEqual(errorCode(client.call(2, "invoke", ["action": "loop.resume", "auth": auth])), IPCErrorCode.unauthorized)
         // High-risk is refused even when listed in the scope.
         XCTAssertEqual(
-            errorCode(client.call(3, "invoke", ["action": "pairing.revoke", "confirm": true, "auth": auth])),
+            errorCode(client.call(3, "invoke", ["action": "approval.approve", "confirm": true, "auth": auth])),
             IPCErrorCode.unauthorized
         )
         // config.set needs its own scope.
@@ -424,4 +424,35 @@ final class ServerTransportTests: XCTestCase {
 /// Test-only: allows every level.
 struct AllowAllAuthorizer: Authorizer {
     func authorize(_ request: AuthRequest) -> AuthDecision { .allowed(.verifiedPeer) }
+}
+
+final class HighRiskActionListTests: XCTestCase {
+    private struct Golden: Decodable {
+        let highRisk: [String]
+        let downgradedToNormal: [String]
+    }
+
+    private func golden() throws -> Golden {
+        let url = Bundle.module.resourceURL!.appendingPathComponent("Fixtures/high-risk-actions.golden.json")
+        return try JSONDecoder().decode(Golden.self, from: Data(contentsOf: url))
+    }
+
+    func testListMatchesGoldenSharedWithTypeScript() throws {
+        XCTAssertEqual(ActionRegistry.highRiskActions, Set(try golden().highRisk))
+    }
+
+    func testHighRiskIdsMustBeDeclaredHigh() throws {
+        for id in try golden().highRisk {
+            let registry = ActionRegistry()
+            XCTAssertThrowsError(try registry.registerAction(CapabilityAction(id: id)) { _ in ActionOutcome(ok: true) })
+            XCTAssertNoThrow(try registry.registerAction(CapabilityAction(id: id, risk: .high)) { _ in ActionOutcome(ok: true) })
+        }
+    }
+
+    func testDowngradedIdsRegisterAsNormal() throws {
+        for id in try golden().downgradedToNormal {
+            XCTAssertFalse(ActionRegistry.highRiskActions.contains(id))
+            XCTAssertNoThrow(try ActionRegistry().registerAction(CapabilityAction(id: id)) { _ in ActionOutcome(ok: true) })
+        }
+    }
 }
