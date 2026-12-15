@@ -49,7 +49,7 @@ private func json(_ line: String) -> [String: Any] {
 }
 
 final class GateProofTests: XCTestCase {
-    /// Same vector as the daemon side's spec (gate-link.spec.ts).
+    /// Same vector as the daemon side's spec.
     func testProofMatchesTheDaemonSideVector() {
         XCTAssertEqual(
             GateProof.proof(key: testKey, token: "t1", identifier: "com.lilas.desktop", teamId: "ABCDE12345", pid: 42),

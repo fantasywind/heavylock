@@ -1,6 +1,6 @@
 import Foundation
 
-/// Local IPC protocol 1.0, mirrored from `apps/cli/src/ipc/local-ipc.schema.json`.
+/// Local IPC protocol 1.0, mirrored from the Lilas CLI's local IPC schema.
 /// JSON-RPC 2.0 over a Unix socket, one JSON message per line. Readers ignore
 /// unknown fields (Codable's default); unknown methods are rejected by servers.
 public enum IPCProtocol {

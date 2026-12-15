@@ -2,8 +2,8 @@ import Darwin
 import Foundation
 import LilasIPCServer
 
-/// `lilas-ipc-gate`: the signed front program of the Lilas daemon (see
-/// `apps/cli/src/ipc/gate-link.ts` for the daemon side).
+/// `lilas-ipc-gate`: the signed front program of the Lilas daemon (the daemon side lives in
+/// the Lilas CLI).
 ///
 /// Started by the daemon, which passes two inherited descriptors: 3 carries
 /// the signing key once, as `{"key":"<hex>"}` (the daemon closes it after the
