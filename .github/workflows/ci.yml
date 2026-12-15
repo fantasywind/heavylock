@@ -18,6 +18,8 @@ jobs:
           shellcheck -S warning bin/heavy tests/run.sh install.sh uninstall.sh scripts/*.sh plugin/bin/heavy-hook
       - name: gate, classifier and hook tests
         run: tests/run.sh
+      - name: app unit tests (heavyd IPC mapping, client, core)
+        run: cd app && swift test
       - name: build the app
         run: scripts/build-app.sh
       - name: render snapshots

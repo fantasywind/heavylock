@@ -261,6 +261,7 @@ kill "$decoy" 2>/dev/null; wait "$decoy" 2>/dev/null
 "$HEAVY" true & b=$!
 sleep 1.1
 # a real waiter whose ticket start time does not match (pid reuse) is not signalled either
+# shellcheck disable=SC2010
 printf 'v2 Thu Jan  1 00:00:00 1970\n' >"$HEAVY_HOME/queue/$(ls "$HEAVY_HOME/queue" | grep -- "-$(printf %07d "$b")$")"
 out="$("$HEAVY" cancel "$b" 2>&1)"; rc=$?
 check "cancel refuses when the ticket start time does not match" 'kill -0 "$b" 2>/dev/null && [[ $rc == 1 ]]' "rc=$rc out=$out"
@@ -305,6 +306,7 @@ unset HEAVY_SHIM_DIR
 
 echo "daemon"
 fresh daemon
+# shellcheck disable=SC2010,SC2034  # la_before and plist are read inside eval-ed check strings
 la_before="$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E 'lilas|heavy|waitboard')"
 export HEAVY_LAUNCH_AGENTS_DIR="$TMP/agents" HEAVY_LAUNCH_DOMAIN="gui/0000"
 printf '#!/bin/sh\nexit 0\n' >"$TMP/heavyd"; chmod +x "$TMP/heavyd"
@@ -326,6 +328,7 @@ check "daemon refuses a launchctl that is not an executable" '! HEAVY_LAUNCHCTL=
 out="$("$HEAVY" daemon status 2>&1)"
 check "status before install reports nothing installed" '[[ "$out" == *"plist"*absent* && "$out" == *"not loaded"* ]]' "$out"
 out="$("$HEAVY" daemon install 2>&1)"; rc=$?
+# shellcheck disable=SC2034
 plist="$TMP/agents/io.github.fantasywind.heavylock.heavyd.plist"
 check "install writes the plist into the given directory" '[[ $rc == 0 && -f "$plist" ]]' "rc=$rc $out"
 check "plist is valid and runs heavyd with KeepAlive" 'plutil -lint "$plist" >/dev/null && [[ "$(plutil -extract ProgramArguments.0 raw "$plist")" == "$TMP/heavyd" && "$(plutil -extract KeepAlive raw "$plist")" == true ]]'

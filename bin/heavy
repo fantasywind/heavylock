@@ -32,7 +32,7 @@
 # bash reads scripts incrementally, so editing in place breaks running gates.
 # SPDX-License-Identifier: MIT
 
-HEAVY_VERSION="0.2.3"
+HEAVY_VERSION="0.3.0"
 SELF_NAME="${0##*/}"
 
 # invoked through a shim (a symlink named after a tool): handled below once classify() exists
@@ -394,6 +394,7 @@ events_cmd() {
 # queue ticket name of a pid ("<epoch>-<pid7>"), empty when it is not queued
 ticket_of() {
   local f
+  # shellcheck disable=SC2045  # ticket names are digits and dashes
   for f in $(ls "$QDIR" 2>/dev/null); do
     [[ "$((10#${f#*-}))" == "$1" ]] && { echo "$f"; return 0; }
   done
@@ -425,6 +426,7 @@ bump_cmd() {
   local pid="${1:-}" t f
   if [[ ! "$pid" =~ ^[0-9]+$ ]]; then echo "usage: heavy bump <pid>" >&2; return 2; fi
   t="$(ticket_of "$pid")" && alive "$pid" || { echo "heavy: pid $pid is not queued" >&2; return 1; }
+  # shellcheck disable=SC2045  # ticket names are digits and dashes
   for f in $(ls "$QDIR" 2>/dev/null); do
     if [[ "$(head -c 3 "$QDIR/$f" 2>/dev/null)" != "v2 " ]]; then
       echo "heavy: cannot bump: queued pid $((10#${f#*-})) was started by an older heavy that ignores bump markers; wait for it or cancel it" >&2
@@ -482,8 +484,8 @@ config_set() {
   if [[ ! "$v" =~ ^[0-9]+$ ]]; then echo "heavy config set: $k needs a non-negative integer" >&2; return 2; fi
   if [[ ( "$k" == MAX || "$k" == POLL ) && "$v" == 0 ]]; then echo "heavy config set: $k must be at least 1" >&2; return 2; fi
   mkdir -p "$(dirname "$HEAVY_CONFIG")"
-  if [[ -f "$HEAVY_CONFIG" ]] && grep -qE "^[[:space:]]*$k[[:space:]]*=" "$HEAVY_CONFIG"; then
-    sed -E "s/^[[:space:]]*$k[[:space:]]*=.*/$k=$v/" "$HEAVY_CONFIG" >"$HEAVY_CONFIG.tmp" && mv -f "$HEAVY_CONFIG.tmp" "$HEAVY_CONFIG"
+  if [[ -f "$HEAVY_CONFIG" ]] && grep -qE "^[[:space:]]*${k}[[:space:]]*=" "$HEAVY_CONFIG"; then
+    sed -E "s/^[[:space:]]*${k}[[:space:]]*=.*/$k=$v/" "$HEAVY_CONFIG" >"$HEAVY_CONFIG.tmp" && mv -f "$HEAVY_CONFIG.tmp" "$HEAVY_CONFIG"
   else
     echo "$k=$v" >>"$HEAVY_CONFIG"
   fi
