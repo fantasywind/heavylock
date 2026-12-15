@@ -10,7 +10,7 @@ import Foundation
 import HeavyCore
 import HeavyIPC
 
-let heavydVersion = "0.2.3"
+let heavydVersion = "0.3.0"
 let args = CommandLine.arguments
 if args.contains("--version") { print("heavyd \(heavydVersion)"); exit(0) }
 
