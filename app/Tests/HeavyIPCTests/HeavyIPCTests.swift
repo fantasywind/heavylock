@@ -127,6 +127,17 @@ final class QueueControlTests: XCTestCase {
         XCTAssertEqual(signalled.value, [555])
     }
 
+    func testCancelMatchesATicketThatKeepsTheTrailingBlanksOfLocalizedPs() throws {
+        let heavy = try tempDir("bin") + "/heavy"
+        FileManager.default.createFile(atPath: heavy, contents: Data("#!/bin/bash\n".utf8))
+        defer { try? FileManager.default.removeItem(atPath: (heavy as NSString).deletingLastPathComponent) }
+        let (control, state, signalled) = try fixture(start: "三 12月/16 21:19:57 2026", cmd: "bash \(heavy) make")
+        defer { try? FileManager.default.removeItem(atPath: state) }
+        try "v2 三 12月/16 21:19:57 2026  \n".write(toFile: state + "/queue/1700000000-0000557", atomically: true, encoding: .utf8)
+        _ = try control.cancel(pid: 557)
+        XCTAssertEqual(signalled.value, [557])
+    }
+
     func testCancelOfNonHeavyProcessRemovesStaleTicketWithoutSignal() throws {
         let (control, state, signalled) = try fixture(cmd: "/usr/bin/vim notes")
         defer { try? FileManager.default.removeItem(atPath: state) }

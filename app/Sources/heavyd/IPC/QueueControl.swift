@@ -104,7 +104,8 @@ public struct QueueControl: Sendable {
         }
         let first = FileManager.default.contents(atPath: path).map { String(decoding: $0, as: UTF8.self) }?
             .split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-        let want = first.hasPrefix("v2 ") ? String(first.dropFirst(3)) : ""
+        // `ps -o lstart` pads some locales (zh) with trailing blanks; the ticket keeps them, the live reading is trimmed
+        let want = first.hasPrefix("v2 ") ? String(first.dropFirst(3)).trimmingCharacters(in: .whitespaces) : ""
         guard !want.isEmpty, want == startTime(pid) else {
             throw QueueControlError("pid \(pid) does not match its ticket; not signalled")
         }
