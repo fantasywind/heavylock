@@ -11,7 +11,11 @@ public enum HeavyItems {
 
     /// Titles are fixed text: project names, commands and paths never leave the daemon through IPC.
     /// `insecure` marks a dev-mode daemon (ad-hoc callers accepted) in the summary and as degraded health.
-    public static func status(from snapshot: Snapshot?, insecure: Bool = false) -> StatusResult {
+    /// A queued job carries the `late` badge once it waited longer than `queueTimeoutSecs`: the same limit
+    /// `QueueTimeoutDetector` announces it at (`QUEUE_TIMEOUT_SECS`), so a client that reads only the status agrees with the event.
+    public static func status(
+        from snapshot: Snapshot?, insecure: Bool = false, queueTimeoutSecs: Int = QueueTimeoutDetector.defaultTimeoutSecs
+    ) -> StatusResult {
         let mark = insecure ? "INSECURE dev mode: " : ""
         guard let snapshot else { return StatusResult(health: .degraded, summary: mark + "heavyd is starting") }
         let series = snapshot.machineRows.suffix(30).map { MetricPoint(ts: $0.ts, value: $0.busy) }
@@ -26,7 +30,7 @@ public enum HeavyItems {
         }
         let queued = snapshot.queue.map {
             Item(id: "queue-\($0.pid)", title: "Queued job", state: "queued",
-                 badges: snapshot.now - $0.since > Double(QueueTimeoutDetector.defaultTimeoutSecs) ? ["late"] : [],
+                 badges: snapshot.now - $0.since > Double(queueTimeoutSecs) ? ["late"] : [],
                  actions: ["heavy.job.bump", "heavy.job.cancel"])
         }
         let health: Health = insecure || snapshot.level == "late" ? .degraded : .ok

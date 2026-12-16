@@ -46,6 +46,13 @@ final class QueueTimeoutTests: XCTestCase {
 }
 
 final class StatusMappingTests: XCTestCase {
+    func testLateBadgeFollowsTheConfiguredQueueTimeout() throws {
+        let now = 5_000.0
+        let waited = snapshot(now: now, queued: [(9, now - 30)])
+        XCTAssertEqual(HeavyItems.status(from: waited).items.first { $0.id == "queue-9" }?.badges, [], "under the default limit")
+        XCTAssertEqual(HeavyItems.status(from: waited, queueTimeoutSecs: 10).items.first { $0.id == "queue-9" }?.badges, ["late"])
+    }
+
     func testStatusReportsSlotsAndQueue() throws {
         let now = 5_000.0
         let status = HeavyItems.status(from: snapshot(now: now, running: 2, queued: [(9, now - 700)], cap: 4, level: "late"))

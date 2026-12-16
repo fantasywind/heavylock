@@ -58,7 +58,11 @@ public final class HeavyIPCService: @unchecked Sendable {
             tool: "heavy", version: version, registry: registry,
             authorizer: PeerOrReadOnlyAuthorizer(),
             peerVerifier: peerVerifier ?? SecCodePeerVerifier(policy: Self.peerPolicy(config: config, env: env)),
-            status: { HeavyItems.status(from: box.get(), insecure: insecure) },
+            status: {
+                HeavyItems.status(
+                    from: box.get(), insecure: insecure,
+                    queueTimeoutSecs: HeavyConfig.load().int("QUEUE_TIMEOUT_SECS", QueueTimeoutDetector.defaultTimeoutSecs))
+            },
             config: HeavyConfigProvider(),
             audit: audit ?? FileAuditLog(path: state + "/ipc-audit.log")))
         self.box = box
