@@ -1,5 +1,5 @@
 // heavyd's local IPC endpoint: the vendored LilasIPC server mounted on <state>/heavyd.sock.
-// Peer verification, rate limit, audit and "unsigned callers are read-only" all come from LilasIPC.
+// Same-user trust (socket 0600, directory 0700, getpeereid), rate limit, audit and confirmations come from LilasIPC.
 // SPDX-License-Identifier: MIT
 import Darwin
 import Foundation
@@ -34,14 +34,7 @@ public final class HeavyIPCService: @unchecked Sendable {
         return state + "/" + socketFile
     }
 
-    /// Who counts as a first-party caller. Without a Team ID the policy accepts nobody (every caller is read-only),
-    /// unless `HEAVY_IPC_DEV` allows ad-hoc signed builds.
-    static func peerPolicy(config: HeavyConfig, env: [String: String] = ProcessInfo.processInfo.environment, isDebug: Bool = isDebugBuild) -> PeerPolicy {
-        PeerPolicy(identifiers: [appIdentifier], teamId: config.values["IPC_TEAM_ID"].flatMap { $0.isEmpty ? nil : $0 },
-                   allowAdHoc: devMode(env: env, isDebug: isDebug))
-    }
-
-    public init(state: String, version: String, config: HeavyConfig = .load(), peerVerifier: PeerVerifier? = nil,
+    public init(state: String, version: String, config: HeavyConfig = .load(),
                 audit: AuditLog? = nil, env: [String: String] = ProcessInfo.processInfo.environment) {
         self.state = state
         socketPath = Self.socketPath(state: state, env: env)
@@ -53,14 +46,11 @@ public final class HeavyIPCService: @unchecked Sendable {
         Self.register(registry, control: control)
 
         let box = Box()
-        let insecure = Self.devMode(env: env)
         server = IPCServer(configuration: IPCServerConfiguration(
             tool: "heavy", version: version, registry: registry,
-            authorizer: PeerOrReadOnlyAuthorizer(),
-            peerVerifier: peerVerifier ?? SecCodePeerVerifier(policy: Self.peerPolicy(config: config, env: env)),
             status: {
                 HeavyItems.status(
-                    from: box.get(), insecure: insecure,
+                    from: box.get(),
                     queueTimeoutSecs: HeavyConfig.load().int("QUEUE_TIMEOUT_SECS", QueueTimeoutDetector.defaultTimeoutSecs))
             },
             config: HeavyConfigProvider(),
@@ -119,12 +109,5 @@ public final class HeavyIPCService: @unchecked Sendable {
         guard notify else { return [] }
         events.forEach { server.publish($0) }
         return events
-    }
-}
-
-/// A verified first-party peer may do everything; any other caller (no pairing here) is read-only.
-struct PeerOrReadOnlyAuthorizer: Authorizer {
-    func authorize(_ request: AuthRequest) -> AuthDecision {
-        request.credentials.peer != nil ? .allowed(.verifiedPeer) : ReadOnlyAuthorizer().authorize(request)
     }
 }

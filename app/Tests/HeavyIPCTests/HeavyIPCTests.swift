@@ -23,11 +23,6 @@ private func snapshot(now: Double, running: Int = 1, queued: [(pid: Int, since: 
 
 private let sentinel = "SENTINEL-acme-9f3"
 
-private struct StubVerifier: PeerVerifier {
-    let answer: PeerVerification
-    func verify(_ evidence: PeerEvidence?) -> PeerVerification { answer }
-}
-
 final class QueueTimeoutTests: XCTestCase {
     func testQueueTimeoutEmitsEvent() {
         let detector = QueueTimeoutDetector()
@@ -144,11 +139,11 @@ final class QueueControlTests: XCTestCase {
 }
 
 final class ServiceIntegrationTests: XCTestCase {
-    private func make(verifier: PeerVerification) throws -> (HeavyIPCService, String) {
+    private func make() throws -> (HeavyIPCService, String) {
         let state = try tempDir("svc")
         setenv("HEAVY_CONFIG", state + "/config", 1)
         let service = HeavyIPCService(state: state, version: "t", config: HeavyConfig(values: [:], ncpu: 8),
-                                      peerVerifier: StubVerifier(answer: verifier), env: ["HEAVY_TEST": "1"])
+                                      env: ["HEAVY_TEST": "1"])
         try service.start()
         return (service, state)
     }
@@ -160,7 +155,7 @@ final class ServiceIntegrationTests: XCTestCase {
     }
 
     func testSocketLivesInStateDirectoryWithOwnerOnlyModes() throws {
-        let (service, state) = try make(verifier: .rejected("none"))
+        let (service, state) = try make()
         defer { finish(service, state) }
         XCTAssertEqual(service.socketPath, state + "/heavyd.sock")
         var info = stat()
@@ -178,25 +173,8 @@ final class ServiceIntegrationTests: XCTestCase {
         XCTAssertEqual(HeavyIPCService.socketPath(state: "/s", env: dev, isDebug: false), "/s/heavyd.sock", "release ignores the env")
     }
 
-    func testReleaseBuildIgnoresDevEnvForAdHocPeers() {
-        let config = HeavyConfig(values: [:], ncpu: 8)
-        let env = ["HEAVY_IPC_DEV": "1"]
-        XCTAssertTrue(HeavyIPCService.peerPolicy(config: config, env: env, isDebug: true).allowAdHoc)
-        XCTAssertFalse(HeavyIPCService.peerPolicy(config: config, env: env, isDebug: false).allowAdHoc)
-        XCTAssertTrue(HeavyIPCService.peerPolicy(config: config, env: env, isDebug: false).requirements.isEmpty, "accepts nobody")
-        XCTAssertFalse(HeavyIPCService.devMode(env: env, isDebug: false))
-    }
-
-    func testDevModeIsMarkedInsecureInStatus() {
-        let plain = HeavyItems.status(from: snapshot(now: 1), insecure: false)
-        let dev = HeavyItems.status(from: snapshot(now: 1), insecure: true)
-        XCTAssertFalse(plain.summary.contains("INSECURE"))
-        XCTAssertTrue(dev.summary.hasPrefix("INSECURE"))
-        XCTAssertEqual(dev.health, .degraded)
-    }
-
-    func testUnsignedClientReadsButCannotWriteOrCancel() async throws {
-        let (service, state) = try make(verifier: .rejected("unsigned"))
+    func testSameUserClientReadsCapabilitiesAndStatus() async throws {
+        let (service, state) = try make()
         defer { finish(service, state) }
         service.ingest(snapshot(now: Date().timeIntervalSince1970, queued: [(9, Date().timeIntervalSince1970 - 5)]))
         let client = IPCClient(socketPath: service.socketPath, clientName: "test")
@@ -208,22 +186,18 @@ final class ServiceIntegrationTests: XCTestCase {
         let status = try await client.status()
         XCTAssertEqual(status.metrics.first { $0.name == "slots.total" }?.value, 4)
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(status), as: UTF8.self).contains(sentinel))
-        do { _ = try await client.invoke(action: "heavy.job.bump", args: ["pid": 9]); XCTFail("unsigned write allowed") }
-        catch IPCError.remote(let code, _) { XCTAssertEqual(code, IPCErrorCode.unauthorized) }
-        do { _ = try await client.configSet(values: ["MAX": 3]); XCTFail("unsigned config.set allowed") }
-        catch IPCError.remote(let code, _) { XCTAssertEqual(code, IPCErrorCode.unauthorized) }
         let values = try await client.configGet().values
         XCTAssertEqual(values["MAX"], HeavyConfigProvider.read(HeavyConfig.load())["MAX"])
     }
 
-    func testVerifiedClientBumpsAndCancelRunsWithoutConfirm() async throws {
-        let (service, state) = try make(verifier: .verified(VerifiedPeer(identifier: HeavyIPCService.appIdentifier, teamId: "TEAM")))
+    func testSameUserClientBumpsAndCancelRunsWithoutConfirm() async throws {
+        let (service, state) = try make()
         defer { finish(service, state) }
         let client = IPCClient(socketPath: service.socketPath, clientName: "test")
         // pid 9 is not queued: the action runs and reports failure instead of throwing
         let bump = try await client.invoke(action: "heavy.job.bump", args: ["pid": 9])
         XCTAssertFalse(bump.ok)
-        // cancel is a normal write: a signed peer needs no confirm
+        // cancel is a normal write (ADR 0114): no confirmation
         let cancel = try await client.invoke(action: "heavy.job.cancel", args: ["pid": 9])
         XCTAssertFalse(cancel.ok)
         let set = try await client.configSet(values: ["MAX": 3])
@@ -231,7 +205,7 @@ final class ServiceIntegrationTests: XCTestCase {
     }
 
     func testSubscriberReceivesQueueTimeoutEvent() async throws {
-        let (service, state) = try make(verifier: .rejected("unsigned"))
+        let (service, state) = try make()
         defer { finish(service, state) }
         let client = IPCClient(socketPath: service.socketPath, clientName: "test")
         let subscription = try await client.subscribe(types: ["heavy.queue.timeout"])

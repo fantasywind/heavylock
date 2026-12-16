@@ -123,22 +123,10 @@ final class BackoffTests: XCTestCase {
 }
 
 final class ServerTrustTests: XCTestCase {
-    func testNobodyIsTrustedWithoutTeamIdOrDevMode() {
-        XCTAssertNil(ServerTrust.verifier(config: [:], env: [:], isDebug: true).requirement)
-        XCTAssertNil(ServerTrust.verifier(config: ["IPC_TEAM_ID": ""], env: [:], isDebug: true).requirement)
-        XCTAssertEqual(ServerTrust.verifier(config: [:], env: ["HEAVY_IPC_DEV": "1"], isDebug: true).requirement, "identifier \"heavyd\"")
-    }
-
-    func testTeamIdPinsTheDeveloperChain() {
-        let requirement = ServerTrust.verifier(config: ["IPC_TEAM_ID": "ABCDE12345"], env: [:], isDebug: false).requirement
-        XCTAssertEqual(requirement, "anchor apple generic and identifier \"heavyd\" and certificate leaf[subject.OU] = \"ABCDE12345\"")
-    }
-
     func testDevModeOnlyInDebugBuilds() {
         let env = ["HEAVY_IPC_DEV": "1"]
         XCTAssertTrue(ServerTrust.devMode(env: env, isDebug: true))
         XCTAssertFalse(ServerTrust.devMode(env: env, isDebug: false), "a release build ignores the env")
-        XCTAssertNil(ServerTrust.verifier(config: [:], env: env, isDebug: false).requirement)
     }
 
     func testSocketPathOverrideNeedsTestOrDevMode() {
@@ -147,14 +135,6 @@ final class ServerTrustTests: XCTestCase {
         XCTAssertEqual(ServerTrust.socketPath(state: "/s", env: ["HEAVY_IPC_SOCKET": "/x.sock", "HEAVY_TEST": "1"], isDebug: false), "/x.sock")
         XCTAssertEqual(ServerTrust.socketPath(state: "/s", env: ["HEAVY_IPC_SOCKET": "/x.sock", "HEAVY_IPC_DEV": "1"], isDebug: false), "/s/heavyd.sock")
     }
-
-    func testMissingAuditTokenIsNotTrusted() {
-        XCTAssertFalse(ServerTrust.verifier(config: [:], env: ["HEAVY_IPC_DEV": "1"], isDebug: true).isTrusted(auditToken: nil))
-    }
-}
-
-private struct AllowAll: PeerVerifier {
-    func verify(_ evidence: PeerEvidence?) -> PeerVerification { .rejected("test") }
 }
 
 final class LinkTests: XCTestCase {
@@ -167,40 +147,10 @@ final class LinkTests: XCTestCase {
         }
     }
 
-    func testAnUnsignedServerIsRefusedThenBackedOff() async throws {
-        let state = try tempDir()
-        setenv("HEAVY_CONFIG", state + "/config", 1)
-        defer { unsetenv("HEAVY_CONFIG"); try? FileManager.default.removeItem(atPath: state) }
-        // a live server that is the test process itself: not signed as heavyd, so the client must not talk to it
-        let service = HeavyIPCService(state: state, version: "t", config: HeavyConfig(values: [:], ncpu: 8),
-                                      peerVerifier: AllowAll(), env: ["HEAVY_TEST": "1"])
-        try service.start()
-        defer { service.stop() }
-        let link = HeavyIPCLink(state: state, config: [:], env: [:])
-        guard case .unavailable(.untrustedServer) = await link.fetch(now: 1000) else { return XCTFail("expected untrustedServer") }
-        guard case .unavailable(.backoff) = await link.fetch(now: 1000.5) else { return XCTFail("expected backoff") }
-        guard case .unavailable(.untrustedServer) = await link.fetch(now: 1002) else { return XCTFail("expected a second try after the delay") }
-    }
-
-    func testUntrustedServerIsRefusedByTheClientBeforeAnyRequest() async throws {
-        let state = try tempDir()
-        setenv("HEAVY_CONFIG", state + "/config", 1)
-        defer { unsetenv("HEAVY_CONFIG"); try? FileManager.default.removeItem(atPath: state) }
-        let service = HeavyIPCService(state: state, version: "t", config: HeavyConfig(values: [:], ncpu: 8),
-                                      peerVerifier: AllowAll(), env: ["HEAVY_TEST": "1"])
-        try service.start()
-        defer { service.stop() }
-        let client = IPCClient(socketPath: service.socketPath, clientName: "t", timeoutMs: 2000,
-                               serverVerifier: ServerTrust.verifier(config: [:], env: [:], isDebug: false))
-        do { _ = try await client.status(); XCTFail("must refuse") } catch {
-            XCTAssertEqual(error as? IPCError, .unavailable(.untrustedServer))
-        }
-    }
-
     func testFailureMapping() {
         XCTAssertEqual(HeavyIPCLink.failure(IPCError.unavailable(.noSocket)), .noDaemon)
         XCTAssertEqual(HeavyIPCLink.failure(IPCError.unavailable(.refused)), .noDaemon)
-        XCTAssertEqual(HeavyIPCLink.failure(IPCError.unavailable(.untrustedServer)), .untrustedServer)
+        XCTAssertEqual(HeavyIPCLink.failure(IPCError.unavailable(.foreignOwner)), .untrustedServer)
         XCTAssertEqual(HeavyIPCLink.failure(IPCError.timedOut(afterMs: 1)), .transport("timedOut(afterMs: 1)"))
     }
 }

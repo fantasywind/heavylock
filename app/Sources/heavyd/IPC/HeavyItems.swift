@@ -10,14 +10,12 @@ public enum HeavyItems {
     static let maxItems = 50
 
     /// Titles are fixed text: project names, commands and paths never leave the daemon through IPC.
-    /// `insecure` marks a dev-mode daemon (ad-hoc callers accepted) in the summary and as degraded health.
     /// A queued job carries the `late` badge once it waited longer than `queueTimeoutSecs`: the same limit
     /// `QueueTimeoutDetector` announces it at (`QUEUE_TIMEOUT_SECS`), so a client that reads only the status agrees with the event.
     public static func status(
-        from snapshot: Snapshot?, insecure: Bool = false, queueTimeoutSecs: Int = QueueTimeoutDetector.defaultTimeoutSecs
+        from snapshot: Snapshot?, queueTimeoutSecs: Int = QueueTimeoutDetector.defaultTimeoutSecs
     ) -> StatusResult {
-        let mark = insecure ? "INSECURE dev mode: " : ""
-        guard let snapshot else { return StatusResult(health: .degraded, summary: mark + "heavyd is starting") }
+        guard let snapshot else { return StatusResult(health: .degraded, summary: "heavyd is starting") }
         let series = snapshot.machineRows.suffix(30).map { MetricPoint(ts: $0.ts, value: $0.busy) }
         let metrics = [
             Metric(name: "slots.used", value: Double(snapshot.wip.count), unit: "slots"),
@@ -33,9 +31,9 @@ public enum HeavyItems {
                  badges: snapshot.now - $0.since > Double(queueTimeoutSecs) ? ["late"] : [],
                  actions: ["heavy.job.bump", "heavy.job.cancel"])
         }
-        let health: Health = insecure || snapshot.level == "late" ? .degraded : .ok
+        let health: Health = snapshot.level == "late" ? .degraded : .ok
         return StatusResult(
-            health: health, summary: mark + "\(snapshot.wip.count)/\(snapshot.cap) running, \(snapshot.queue.count) queued",
+            health: health, summary: "\(snapshot.wip.count)/\(snapshot.cap) running, \(snapshot.queue.count) queued",
             metrics: metrics, items: Array((running + queued).prefix(maxItems)))
     }
 }

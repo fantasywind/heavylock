@@ -13,7 +13,6 @@ public final class HeavyIPCLink: @unchecked Sendable {
     public static let clientName = "HeavyLock"
 
     public let socketPath: String
-    private let trust: SecCodeServerVerifier
     private let clientVersion: String?
     private let lock = NSLock()
     private var backoff = Backoff()
@@ -22,7 +21,6 @@ public final class HeavyIPCLink: @unchecked Sendable {
 
     public init(state: String, config: [String: String], env: [String: String] = ProcessInfo.processInfo.environment, clientVersion: String? = nil) {
         socketPath = ServerTrust.socketPath(state: state, env: env)
-        trust = ServerTrust.verifier(config: config, env: env)
         self.clientVersion = clientVersion
     }
 
@@ -33,7 +31,7 @@ public final class HeavyIPCLink: @unchecked Sendable {
     private func currentClient() -> IPCClient {
         lock.withLock {
             if let client { return client }
-            let made = IPCClient(socketPath: socketPath, clientName: Self.clientName, clientVersion: clientVersion, timeoutMs: 3000, serverVerifier: trust)
+            let made = IPCClient(socketPath: socketPath, clientName: Self.clientName, clientVersion: clientVersion, timeoutMs: 3000)
             client = made
             return made
         }
@@ -63,7 +61,7 @@ public final class HeavyIPCLink: @unchecked Sendable {
         if case IPCError.unavailable(let reason) = error {
             switch reason {
             case .noSocket, .refused: return .noDaemon
-            case .untrustedServer: return .untrustedServer
+            case .foreignOwner, .insecureDirectory, .notASocket, .peerRejected: return .untrustedServer
             default: return .transport("\(reason)")
             }
         }
