@@ -51,7 +51,8 @@ public final class HeavyIPCService: @unchecked Sendable {
             status: {
                 HeavyItems.status(
                     from: box.get(),
-                    queueTimeoutSecs: HeavyConfig.load().int("QUEUE_TIMEOUT_SECS", QueueTimeoutDetector.defaultTimeoutSecs))
+                    queueTimeoutSecs: HeavyConfig.load().int("QUEUE_TIMEOUT_SECS", QueueTimeoutDetector.defaultTimeoutSecs),
+                    stuckSecs: HeavyConfig.load().stuckSecs)
             },
             config: HeavyConfigProvider(),
             audit: audit ?? FileAuditLog(path: state + "/ipc-audit.log")))

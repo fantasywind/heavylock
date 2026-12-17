@@ -49,6 +49,9 @@ public struct HeavyConfig {
     public var minFreePct: Int { int("MIN_FREE_PCT", 25) }
     public var warmSecs: Int { int("WARM_SECS", 10) }
     public var warmCores: Int { int("WARM_CORES", 2) }
+    /// a running job older than this is "stuck": reported once and no longer holds a MIN slot (0 = off)
+    public var stuckSecs: Int { int("STUCK_SECS", Self.defaultStuckSecs) }
+    public static let defaultStuckSecs = 7200
     public var agentMode: AgentMode { AgentMode(rawValue: values["AGENT_MODE"] ?? "") ?? .guide }
     public var limit: Int { ncpu - reserveCores }
 

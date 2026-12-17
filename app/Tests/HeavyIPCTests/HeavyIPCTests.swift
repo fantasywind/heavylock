@@ -48,6 +48,22 @@ final class StatusMappingTests: XCTestCase {
         XCTAssertEqual(HeavyItems.status(from: waited, queueTimeoutSecs: 10).items.first { $0.id == "queue-9" }?.badges, ["late"])
     }
 
+    func testStuckBadgeMarksOnlyRunningJobsPastTheLimit() throws {
+        let now = 5_000.0
+        let running = snapshot(now: now, running: 2, queued: [(9, now - 30)])   // each running job started 5 s ago
+        func badges(_ stuckSecs: Int?) -> [String: [String]] {
+            let status = stuckSecs.map { HeavyItems.status(from: running, stuckSecs: $0) } ?? HeavyItems.status(from: running)
+            return Dictionary(uniqueKeysWithValues: status.items.map { ($0.id, $0.badges) })
+        }
+        XCTAssertEqual(badges(nil)["run-100"], [], "under the default two hours")
+        XCTAssertEqual(badges(3)["run-100"], ["stuck"])
+        XCTAssertEqual(badges(3)["run-101"], ["stuck"])
+        XCTAssertEqual(badges(3)["queue-9"], [], "a queued job is never stuck")
+        XCTAssertEqual(badges(0)["run-100"], [], "0 turns it off")
+        XCTAssertEqual(HeavyConfig(values: [:], ncpu: 8).stuckSecs, 7200)
+        XCTAssertEqual(HeavyConfig(values: ["STUCK_SECS": "0"], ncpu: 8).stuckSecs, 0)
+    }
+
     func testStatusReportsSlotsAndQueue() throws {
         let now = 5_000.0
         let status = HeavyItems.status(from: snapshot(now: now, running: 2, queued: [(9, now - 700)], cap: 4, level: "late"))
@@ -76,6 +92,11 @@ final class ConfigProviderTests: XCTestCase {
         XCTAssertEqual(written["MAX"], .number(3))
         XCTAssertEqual(try provider.get(keys: ["NOTIFY"])["NOTIFY"], .bool(false))
         XCTAssertThrowsError(try provider.set(values: ["MAX": 0]))
+        XCTAssertEqual(try provider.get(keys: ["STUCK_SECS"])["STUCK_SECS"], .number(7200))
+        XCTAssertEqual(try provider.set(values: ["STUCK_SECS": 0])["STUCK_SECS"], .number(0), "0 switches it off")
+        XCTAssertEqual(try provider.set(values: ["STUCK_SECS": 3600])["STUCK_SECS"], .number(3600))
+        XCTAssertThrowsError(try provider.set(values: ["STUCK_SECS": -1]))
+        XCTAssertThrowsError(try provider.set(values: ["STUCK_SECS": "2h"]))
         XCTAssertThrowsError(try provider.set(values: ["MAX": 2.5]))
         XCTAssertThrowsError(try provider.set(values: ["MAX": "4"]))
         XCTAssertThrowsError(try provider.set(values: ["MIN_FREE_PCT": 10]), "not a key heavyd exposes")

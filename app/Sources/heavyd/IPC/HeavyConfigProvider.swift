@@ -6,7 +6,7 @@ import LilasIPC
 import LilasIPCServer
 
 public struct HeavyConfigProvider: ConfigProvider {
-    public static let keys = ["MAX", "RESERVE_CORES", "NOTIFY", "QUEUE_TIMEOUT_SECS"]
+    public static let keys = ["MAX", "RESERVE_CORES", "NOTIFY", "QUEUE_TIMEOUT_SECS", "STUCK_SECS"]
 
     public init() {}
 
@@ -16,6 +16,7 @@ public struct HeavyConfigProvider: ConfigProvider {
             "RESERVE_CORES": .number(Double(config.reserveCores)),
             "NOTIFY": .bool(config.values["NOTIFY"].map { $0 != "0" && $0 != "false" } ?? true),
             "QUEUE_TIMEOUT_SECS": .number(Double(config.int("QUEUE_TIMEOUT_SECS", QueueTimeoutDetector.defaultTimeoutSecs))),
+            "STUCK_SECS": .number(Double(config.stuckSecs)),
         ]
     }
 
@@ -38,10 +39,13 @@ public struct HeavyConfigProvider: ConfigProvider {
             case ("MAX", .number(let n)), ("QUEUE_TIMEOUT_SECS", .number(let n)):
                 guard n == n.rounded(), n >= 1, n <= 100_000 else { throw invalid("\(key) must be a whole number from 1 to 100000") }
                 text[key] = String(Int(n))
+            case ("STUCK_SECS", .number(let n)):
+                guard n == n.rounded(), n >= 0, n <= 10_000_000 else { throw invalid("\(key) must be a whole number from 0 (off) to 10000000") }
+                text[key] = String(Int(n))
             case ("RESERVE_CORES", .number(let n)):
                 guard n == n.rounded(), n >= 0, n <= 1_024 else { throw invalid("\(key) must be a whole number from 0 to 1024") }
                 text[key] = String(Int(n))
-            case ("MAX", _), ("QUEUE_TIMEOUT_SECS", _), ("RESERVE_CORES", _), ("NOTIFY", _): throw invalid("Wrong value type for \(key)")
+            case ("MAX", _), ("QUEUE_TIMEOUT_SECS", _), ("STUCK_SECS", _), ("RESERVE_CORES", _), ("NOTIFY", _): throw invalid("Wrong value type for \(key)")
             default: throw invalid("Unknown config key \(key); known: \(Self.keys.joined(separator: ", "))")
             }
         }
