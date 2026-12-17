@@ -32,7 +32,8 @@ heavy bash -c 'cd apps/web && pnpm build'
 | 可用記憶體 ≥ `MIN_FREE_PCT`，且沒有記憶體壓力 | 25% |
 
 - **暖機預留**：放行不到 `WARM_SECS`（10 秒）的工作，負載還沒有反映在 CPU 上，所以每個先當作占用 `WARM_CORES`（2 核）。有空間時，一批工作會一個接一個馬上放行，但不會在同一秒全部放行而把機器拖垮。
-- **保底放行**：執行中的工作少於 `MIN`（1）個時，下一個一定放行。
+- **保底放行**：執行中的工作少於 `MIN`（1）個時，下一個一定放行。執行超過 `STUCK_SECS`（2 小時）的工作視為卡住，不再計入 `MIN`，避免卡死的工作佔住保底名額、讓整個佇列停擺；它仍計入 `MAX` 與 CPU。
+- **卡住通知**：工作超過 `STUCK_SECS` 時只通知一次（macOS 通知，標題 HeavyLock，並在 `heavy.log` 寫一行 `stuck`），內容有 pid、指令、目錄、已執行時間與可直接執行的 `kill -TERM <pid>`。heavy 不會自行終止任何工作，要不要中斷由你決定。
 - **巢狀呼叫**：`heavy` 裡面再呼叫 `heavy` 會直接執行，不重複排隊。
 - **結束碼、訊號與 stdin**：都會原樣傳遞，所以 Ctrl-C 和 CI 的結束碼行為都跟平常一樣。
 
@@ -171,12 +172,13 @@ exclude pnpm[[:space:]]+test:smoke
 | `MIN_FREE_PCT` | 25 | 可用記憶體下限（%） |
 | `WARM_SECS` / `WARM_CORES` | 10 / 2 | 新工作的暖機預留 |
 | `POLL` | 1 | 等待時每隔幾秒檢查一次 |
+| `STUCK_SECS` | 7200 | 執行超過此秒數的工作會通知一次並不再計入 `MIN`；0 表示關閉 |
 | `AGENT_MODE` | guide | Claude Code 整合等級 |
 | `HOME` | `~/.local/state/heavylock` | 狀態目錄（佇列、執行中、紀錄、歷史） |
 | `RULES` | `~/.config/heavylock/rules` | 額外的分類規則 |
 | `SHIM_DIR` | `~/.local/share/heavylock/shims` | `heavy shim` 放轉接檔的位置 |
 
-`heavy status` 列出執行中與排隊中的工作；有工作在排隊時會多一行等待原因，例如 `waiting: memory pressure (level 2), swap 8.5/9.2 GB`。加上 `--json` 時，`blocked_by` 以固定代號列出原因：`max-jobs`、`cpu`、`low-memory`、`memory-pressure`（沒有被擋住時為空陣列）。
+`heavy status` 列出執行中與排隊中的工作；有工作在排隊時會多一行等待原因，例如 `waiting: memory pressure (level 2), swap 8.5/9.2 GB`。加上 `--json` 時，`blocked_by` 以固定代號列出原因：`max-jobs`、`cpu`、`low-memory`、`memory-pressure`（沒有被擋住時為空陣列）。執行超過 `STUCK_SECS` 的工作會標示 `stuck: over 2h00m, not counted towards MIN; stop it with: kill -TERM <pid>`；加上 `--json` 時每個執行中的工作有 `"stuck":true|false`，最上層有 `stuck_secs`。
 
 其他指令：`heavy status [--json]`、`heavy classify "<指令>"`、`heavy version`。
 

@@ -32,7 +32,8 @@ macOS 13 or later. MIT licensed.
 | Available memory ≥ `MIN_FREE_PCT` and no memory pressure | 25 % |
 
 - **Warm-up reservation**: a job admitted less than `WARM_SECS` (10 s) ago has not shown its real CPU load yet. Each such job counts as `WARM_CORES` (2) busy cores. A burst of jobs therefore starts back to back while there is room, but cannot all start in the same second and overload the machine.
-- **Guaranteed start**: when fewer than `MIN` (1) jobs are running, the next one always starts.
+- **Guaranteed start**: when fewer than `MIN` (1) jobs are running, the next one always starts. A job that has run longer than `STUCK_SECS` (2 h) is *stuck* and no longer counts towards `MIN`, so a hung job cannot hold the guaranteed slot and stall the queue. It still counts towards `MAX` and CPU.
+- **Stuck jobs**: once a job passes `STUCK_SECS`, heavy notifies you once (macOS notification titled HeavyLock, plus a `stuck` line in `heavy.log`) with the pid, command, directory, run time and a ready-to-run `kill -TERM <pid>`. heavy never terminates a job by itself; stopping it is your call.
 - **Nesting**: `heavy` inside `heavy` runs immediately.
 - **Exit status, signals and stdin**: they pass through, so Ctrl-C and CI exit codes behave as usual.
 
@@ -171,12 +172,13 @@ exclude pnpm[[:space:]]+test:smoke
 | `MIN_FREE_PCT` | 25 | minimum available memory (%) |
 | `WARM_SECS` / `WARM_CORES` | 10 / 2 | warm-up reservation per newly started job |
 | `POLL` | 1 | seconds between checks while waiting |
+| `STUCK_SECS` | 7200 | a job running longer is reported once and stops counting towards `MIN`; 0 turns it off |
 | `AGENT_MODE` | guide | Claude Code integration level |
 | `HOME` | `~/.local/state/heavylock` | state directory (queue, holders, log, history) |
 | `RULES` | `~/.config/heavylock/rules` | extra classification rules |
 | `SHIM_DIR` | `~/.local/share/heavylock/shims` | where `heavy shim` puts its links |
 
-`heavy status` lists running and queued jobs. While jobs are queued it adds a line with the reason, for example `waiting: memory pressure (level 2), swap 8.5/9.2 GB`. With `--json`, `blocked_by` lists the reasons as stable codes: `max-jobs`, `cpu`, `low-memory`, `memory-pressure` (empty when nothing is blocked).
+`heavy status` lists running and queued jobs. While jobs are queued it adds a line with the reason, for example `waiting: memory pressure (level 2), swap 8.5/9.2 GB`. With `--json`, `blocked_by` lists the reasons as stable codes: `max-jobs`, `cpu`, `low-memory`, `memory-pressure` (empty when nothing is blocked). A running job past `STUCK_SECS` is marked `stuck: over 2h00m, not counted towards MIN; stop it with: kill -TERM <pid>`; with `--json` every running job has `"stuck":true|false` and the top level has `stuck_secs`.
 
 `heavy status --json` also reports `cwd`, `cpu` (percent) and `rss` (KB, the job's whole process tree) per running job. More machine-readable and control commands:
 
