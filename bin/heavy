@@ -81,6 +81,7 @@ QDIR="$STATE/queue"
 PRIO="$STATE/prio"   # `heavy bump` markers: "<epoch>-<pid7>"; tickets are never renamed
 LOG="$STATE/heavy.log"
 STUCK="$STATE/stuck"   # one marker directory per reported job: "<pid>-<start epoch>"
+AWAKE="$STATE/awake"   # awake-time bookkeeping per running job, see holder_awake
 
 # gate settings need the core count; hooks skip this
 load_gate_config() {
@@ -93,19 +94,42 @@ load_gate_config() {
   WARM_CORES="$(cfg WARM_CORES 2)"
   POLL="$(cfg POLL 1)"
   STUCK_SECS="$(cfg STUCK_SECS 7200)"
-  [[ "$STUCK_SECS" =~ ^[0-9]+$ ]] || STUCK_SECS=7200
+  if [[ "$STUCK_SECS" =~ ^[0-9]{1,9}$ ]]; then STUCK_SECS=$((10#$STUCK_SECS)); else STUCK_SECS=7200; fi   # 10#: "0100" is 100, not octal
+  STUCK_POLL="${HEAVY_STUCK_POLL:-30}"
+  [[ "$STUCK_POLL" =~ ^[0-9]{1,4}$ ]] && STUCK_POLL=$((10#$STUCK_POLL)) || STUCK_POLL=30
+  (( STUCK_POLL >= 1 )) || STUCK_POLL=1
+  STUCK_GAP=$(( STUCK_POLL * 3 ))   # a longer pause between two observations is sleep or a clock jump, not run time
 }
 
-# the clock; HEAVY_TEST_NOW (tests only) replaces it so nobody has to wait hours
-now_epoch() {
-  if [[ -n "${HEAVY_TEST_NOW:-}" ]]; then echo "$HEAVY_TEST_NOW"; return; fi
-  date +%s
+# the clock; HEAVY_TEST_SKEW (tests only) shifts it by that many seconds, to imitate a sleep or a clock jump
+now_epoch() { echo $(( $(date +%s) + ${HEAVY_TEST_SKEW:-0} )); }
+
+# Run time that does not include sleep. macOS keeps no such per-process figure (`ps etime` and the directory
+# time are wall clock, so a Mac that slept two hours would make every job look two hours old), so awake time is
+# accumulated from observations: every gate poll and the job's watcher call this, and each adds the time since the
+# previous observation only when that gap is at most STUCK_GAP. A longer gap (sleep, SIGSTOP, a clock jump in
+# either direction) adds nothing: after waking, counting restarts, so a report is late rather than false.
+# Sets H_AWAKE (seconds). State: $AWAKE/<pid>-<start epoch> = "<last observation> <awake seconds>".
+holder_awake() {
+  local d="$1" p="$2" now="$3" f last awake delta
+  f="$AWAKE/$p-$(stat -f %m "$d" 2>/dev/null || echo 0)"
+  last=""; awake=""
+  read -r last awake 2>/dev/null <"$f"
+  if [[ ! "$last" =~ ^[0-9]+$ || ! "$awake" =~ ^[0-9]+$ ]]; then last="$now"; awake=0; mkdir -p "$AWAKE"; printf '%s 0\n' "$now" >"$f.$$" 2>/dev/null && mv -f "$f.$$" "$f"; fi
+  delta=$(( now - last ))
+  if (( delta > 0 && delta <= STUCK_GAP )); then
+    awake=$(( awake + delta ))
+  elif (( delta == 0 || (delta < 0 && -delta <= STUCK_GAP) )); then
+    H_AWAKE="$awake"; return 0   # same instant, or a concurrent observer that is a moment ahead
+  fi
+  printf '%s %s\n' "$now" "$awake" >"$f.$$" 2>/dev/null && mv -f "$f.$$" "$f"
+  H_AWAKE="$awake"
 }
 
 log() {
   mkdir -p "$STATE"
   if [[ -f "$LOG" ]] && (( $(stat -f %z "$LOG" 2>/dev/null || echo 0) > 5242880 )); then mv -f "$LOG" "$LOG.1"; fi
-  printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG"
+  printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(printf '%s' "$*" | tr '\n\r' '  ')" >>"$LOG"
 }
 
 alive() { [[ -n "$1" ]] && kill -0 "$1" 2>/dev/null; }
@@ -163,9 +187,12 @@ count_holders() {
     elif alive "$p"; then
       n=$((n + 1))
       if (( age < WARM_SECS )); then young=$((young + 1)); fi
-      if (( STUCK_SECS > 0 && age > STUCK_SECS )); then stuck=$((stuck + 1)); fi
+      if (( STUCK_SECS > 0 )); then
+        holder_awake "$d" "$p" "$now"
+        if (( H_AWAKE > STUCK_SECS )); then stuck=$((stuck + 1)); stuck_report "$d" "$p" "$H_AWAKE"; fi
+      fi
     else
-      rm -rf "$d"
+      rm -rf "$d"; rm -f "$AWAKE/$p"-*
     fi
   done
   echo "$n $young $stuck"
@@ -179,30 +206,36 @@ notify_user() {
   osascript -e 'on run {t, m}' -e 'display notification m with title t' -e 'end run' "$title" "$msg" >/dev/null 2>&1 || true
 }
 
-# Reports each running job past STUCK_SECS exactly once (a marker directory is claimed atomically, so several
-# gates scanning at the same time still send one notification). Never signals anything.
-stuck_scan() {
-  (( STUCK_SECS > 0 )) || return 0
-  local d p since age now cmd cwd run m mark
-  now=$(now_epoch)
+# Reports a stuck job exactly once: the marker directory is claimed atomically, so several gates polling at the
+# same time still send one notification. Only a live heavy process is reported (the pid may have been reused).
+# Never signals anything.
+stuck_report() {
+  local d="$1" p="$2" awake="$3" since cmd cwd child="" kids
+  since=$(stat -f %m "$d" 2>/dev/null || echo 0)
   mkdir -p "$STUCK"
-  for d in "$DIR"/*/; do
-    [[ -d "$d" ]] || continue
-    p="$(cat "$d/pid" 2>/dev/null)"; alive "$p" || continue
-    since=$(stat -f %m "$d" 2>/dev/null || echo "$now"); age=$(( now - since ))
-    (( age > STUCK_SECS )) || continue
-    mkdir "$STUCK/$p-$since" 2>/dev/null || continue
-    cmd="$(cat "$d/cmd" 2>/dev/null)"; cwd=""
-    [[ "$cmd" == *" :: "* ]] && { cwd="${cmd%% :: *}"; cmd="${cmd#* :: }"; }
-    cmd="$(printf '%s' "$cmd" | tr '\n\t' '  ' | cut -c1-200)"
-    run="$(fmt_dur "$age")"
-    log "stuck pid=$p run=${age}s limit=${STUCK_SECS}s cwd=$cwd cmd=$cmd"
-    notify_user "HeavyLock" "pid $p has run $run (limit $(fmt_dur "$STUCK_SECS")); it no longer counts towards MIN. cwd $cwd | $(printf '%s' "$cmd" | cut -c1-80) | to stop it: kill -TERM $p"
-  done
-  # forget markers of jobs that are gone (a reused pid has a different start time, so a different marker)
-  for m in "$STUCK"/*; do
-    [[ -d "$m" ]] || continue
-    mark="${m##*/}"; alive "${mark%%-*}" || rmdir "$m" 2>/dev/null
+  mkdir "$STUCK/$p-$since" 2>/dev/null || return 0
+  is_heavy_process "$p" || return 0
+  cmd="$(cat "$d/cmd" 2>/dev/null)"; cwd=""
+  [[ "$cmd" == *" :: "* ]] && { cwd="${cmd%% :: *}"; cmd="${cmd#* :: }"; }
+  cwd="$(printf '%s' "$cwd" | tr '\n\r\t' '   ')"
+  cmd="$(printf '%s' "$cmd" | tr '\n\r\t' '   ' | cut -c1-200)"
+  read -r child 2>/dev/null <"$AWAKE/$p-$since.child"
+  [[ "$child" =~ ^[0-9]+$ ]] && alive "$child" && [[ "$(ps -o ppid= -p "$child" 2>/dev/null | tr -d ' ')" == "$p" ]] || child=""
+  log "stuck pid=$p run=${awake}s limit=${STUCK_SECS}s cwd=$cwd cmd=$cmd"
+  kids="to stop it: kill -TERM $p"
+  [[ -n "$child" ]] && kids="$kids (if it ignores TERM: kill -KILL $child)"
+  notify_user "HeavyLock" "pid $p has run $(fmt_dur "$awake") (limit $(fmt_dur "$STUCK_SECS")); it no longer counts towards MIN. cwd $cwd | $(printf '%s' "$cmd" | cut -c1-80) | $kids"
+}
+
+# Observes every running job (which may report one) and forgets state of jobs that are gone (a reused pid has a
+# different start time, so a different name).
+stuck_scan() {
+  local m mark
+  (( STUCK_SECS > 0 )) || return 0
+  count_holders >/dev/null
+  for m in "$STUCK"/* "$AWAKE"/*; do
+    [[ -e "$m" ]] || continue
+    mark="${m##*/}"; alive "${mark%%-*}" || rm -rf "$m"
   done
   return 0
 }
@@ -321,7 +354,8 @@ status() {
     [[ -d "$d" ]] || continue
     p="$(cat "$d/pid" 2>/dev/null)"; alive "$p" || continue
     cmd="$(cat "$d/cmd" 2>/dev/null)"; since=$(stat -f %m "$d")
-    local stuck=false; (( STUCK_SECS > 0 && now - since > STUCK_SECS )) && stuck=true
+    local stuck=false
+    if (( STUCK_SECS > 0 )); then holder_awake "$d" "$p" "$now"; (( H_AWAKE > STUCK_SECS )) && stuck=true; fi
     if (( json )); then
       local cwd="" cpu rss
       [[ "$cmd" == *" :: "* ]] && cwd="${cmd%% :: *}"
@@ -542,6 +576,8 @@ config_set() {
   if [[ " $CONFIG_KEYS " != *" $k "* ]]; then echo "heavy config set: key must be one of: $CONFIG_KEYS" >&2; return 2; fi
   if [[ "$k" == AGENT_MODE ]]; then set_mode "$v"; return $?; fi
   if [[ ! "$v" =~ ^[0-9]+$ ]]; then echo "heavy config set: $k needs a non-negative integer" >&2; return 2; fi
+  if (( ${#v} > 9 )); then echo "heavy config set: $k is too large" >&2; return 2; fi
+  v=$((10#$v))
   if [[ ( "$k" == MAX || "$k" == POLL ) && "$v" == 0 ]]; then echo "heavy config set: $k must be at least 1" >&2; return 2; fi
   mkdir -p "$(dirname "$HEAVY_CONFIG")"
   if [[ -f "$HEAVY_CONFIG" ]] && grep -qE "^[[:space:]]*${k}[[:space:]]*=" "$HEAVY_CONFIG"; then
@@ -766,14 +802,17 @@ load_gate_config
 
 # ---------- gate ----------
 
-mkdir -p "$DIR" "$QDIR" "$PRIO"
+mkdir -p "$DIR" "$QDIR" "$PRIO" "$AWAKE"
 me=$$
 ticket="$QDIR/$(date +%s)-$(printf '%07d' "$me")"
 holder="$DIR/h-$me"
 printf 'v2 %s\n' "$(proc_start "$me")" >"$ticket"
 t_enq=$(date +%s)
 watcher=""
-cleanup() { [[ -n "$watcher" ]] && kill "$watcher" 2>/dev/null; rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")"; rm -rf "$holder"; }
+cleanup() {
+  [[ -n "$watcher" ]] && kill "$watcher" 2>/dev/null
+  rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")" "$AWAKE/$me"-*; rm -rf "$holder" "$STUCK/$me"-*
+}
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
@@ -787,6 +826,8 @@ while :; do
     if (( ok )) && mkdir "$holder" 2>/dev/null; then
       echo "$me" >"$holder/pid"
       printf '%s :: %s\n' "$PWD" "$*" >"$holder/cmd"
+      since_key="$(stat -f %m "$holder" 2>/dev/null || echo 0)"   # the directory is not touched again
+      printf '%s 0\n' "$(now_epoch)" >"$AWAKE/$me-$since_key"
       rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")"
       break
       fi
@@ -802,7 +843,18 @@ HEAVY_LOCK_HELD=1 "$@" <&0 &
 child=$!
 # report this job once it passes STUCK_SECS, even when nobody is queued behind it
 if (( STUCK_SECS > 0 )); then
-  ( while alive "$child"; do sleep "${HEAVY_STUCK_POLL:-30}"; stuck_scan; done ) >/dev/null 2>&1 </dev/null &
+  printf '%s\n' "$child" >"$AWAKE/$me-$since_key.child"
+  (
+    # ends with this heavy or the job, whichever goes first; a signal also ends the sleep it is waiting in
+    sp=""
+    trap '[[ -n "$sp" ]] && kill "$sp" 2>/dev/null; exit 0' TERM INT HUP
+    while alive "$me" && alive "$child"; do
+      sleep "$STUCK_POLL" & sp=$!
+      wait "$sp"
+      sp=""
+      alive "$me" && alive "$child" && stuck_scan
+    done
+  ) >/dev/null 2>&1 </dev/null &
   watcher=$!
 fi
 trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=130(INT) cmd=$cmd_short"; cleanup; exit 130' INT
