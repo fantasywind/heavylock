@@ -22,10 +22,13 @@
 #   heavy version | help
 #
 # Admission (first come, first served; only the head of the queue is evaluated):
-#   - fewer than MIN jobs running            -> admit
+#   - fewer than MIN jobs running            -> admit (a job running longer than STUCK_SECS does not count
+#                                               towards MIN, so a hung job cannot hold the guaranteed slot)
 #   - MAX jobs running                       -> wait
 #   - busy cores + WARM_CORES per job admitted less than WARM_SECS ago <= cores - RESERVE_CORES,
 #     available memory >= MIN_FREE_PCT and no memory pressure -> admit
+# A job that runs past STUCK_SECS (default 2 h, 0 = off) is reported once (macOS notification + heavy.log) with the
+# command to stop it; heavy never terminates a job by itself. It still counts towards MAX and CPU.
 # Nested calls (HEAVY_LOCK_HELD set by an outer heavy) run immediately.
 #
 # Requires macOS and /bin/bash 3.2. When replacing this file, write a new file and mv it over:
@@ -77,6 +80,7 @@ DIR="$STATE/holders"
 QDIR="$STATE/queue"
 PRIO="$STATE/prio"   # `heavy bump` markers: "<epoch>-<pid7>"; tickets are never renamed
 LOG="$STATE/heavy.log"
+STUCK="$STATE/stuck"   # one marker directory per reported job: "<pid>-<start epoch>"
 
 # gate settings need the core count; hooks skip this
 load_gate_config() {
@@ -88,6 +92,14 @@ load_gate_config() {
   WARM_SECS="$(cfg WARM_SECS 10)"
   WARM_CORES="$(cfg WARM_CORES 2)"
   POLL="$(cfg POLL 1)"
+  STUCK_SECS="$(cfg STUCK_SECS 7200)"
+  [[ "$STUCK_SECS" =~ ^[0-9]+$ ]] || STUCK_SECS=7200
+}
+
+# the clock; HEAVY_TEST_NOW (tests only) replaces it so nobody has to wait hours
+now_epoch() {
+  if [[ -n "${HEAVY_TEST_NOW:-}" ]]; then echo "$HEAVY_TEST_NOW"; return; fi
+  date +%s
 }
 
 log() {
@@ -123,8 +135,9 @@ swap_gb() {
 
 # The admission rule, shared by the gate and `heavy status`. Sets G_HOLD G_YOUNG G_BUSY G_FREE G_PRES,
 # G_BLOCK (space separated codes: max-jobs cpu low-memory memory-pressure) and G_ADMIT (1 = the head may start).
+# G_STUCK is the number of running jobs past STUCK_SECS: they count towards MAX and CPU but not towards MIN.
 gate_state() {
-  read -r G_HOLD G_YOUNG <<<"$(count_holders)"
+  read -r G_HOLD G_YOUNG G_STUCK <<<"$(count_holders)"
   G_BUSY="$(cpu_busy)"; G_FREE="$(mem_free)"; G_PRES="$(mem_pressure)"
   G_BLOCK=""
   (( G_HOLD >= MAX )) && G_BLOCK="max-jobs"
@@ -133,13 +146,13 @@ gate_state() {
   (( G_PRES <= 1 )) || G_BLOCK="$G_BLOCK memory-pressure"
   G_BLOCK="${G_BLOCK# }"
   G_ADMIT=0
-  if (( G_HOLD < MAX )) && { (( G_HOLD < MIN )) || [[ -z "$G_BLOCK" ]]; }; then G_ADMIT=1; fi
+  if (( G_HOLD < MAX )) && { (( G_HOLD - G_STUCK < MIN )) || [[ -z "$G_BLOCK" ]]; }; then G_ADMIT=1; fi
 }
 
-# prints "<running> <warming>", removing entries whose owner died
+# prints "<running> <warming> <stuck>", removing entries whose owner died
 count_holders() {
-  local n=0 young=0 d p age now
-  now=$(date +%s)
+  local n=0 young=0 stuck=0 d p age now
+  now=$(now_epoch)
   for d in "$DIR"/*/; do
     [[ -d "$d" ]] || continue
     p="$(cat "$d/pid" 2>/dev/null)"
@@ -150,11 +163,56 @@ count_holders() {
     elif alive "$p"; then
       n=$((n + 1))
       if (( age < WARM_SECS )); then young=$((young + 1)); fi
+      if (( STUCK_SECS > 0 && age > STUCK_SECS )); then stuck=$((stuck + 1)); fi
     else
       rm -rf "$d"
     fi
   done
-  echo "$n $young"
+  echo "$n $young $stuck"
+}
+
+# macOS notification; under HEAVY_TEST it is written to $STATE/notifications.test instead, and NOTIFY=0 mutes it
+notify_user() {
+  local title="$1" msg="$2" on; on="$(cfg NOTIFY 1)"
+  if [[ -n "${HEAVY_TEST:-}" ]]; then printf '%s\t%s\n' "$title" "$msg" >>"$STATE/notifications.test"; return 0; fi
+  [[ "$on" == 0 || "$on" == false ]] && return 0
+  osascript -e 'on run {t, m}' -e 'display notification m with title t' -e 'end run' "$title" "$msg" >/dev/null 2>&1 || true
+}
+
+# Reports each running job past STUCK_SECS exactly once (a marker directory is claimed atomically, so several
+# gates scanning at the same time still send one notification). Never signals anything.
+stuck_scan() {
+  (( STUCK_SECS > 0 )) || return 0
+  local d p since age now cmd cwd run m mark
+  now=$(now_epoch)
+  mkdir -p "$STUCK"
+  for d in "$DIR"/*/; do
+    [[ -d "$d" ]] || continue
+    p="$(cat "$d/pid" 2>/dev/null)"; alive "$p" || continue
+    since=$(stat -f %m "$d" 2>/dev/null || echo "$now"); age=$(( now - since ))
+    (( age > STUCK_SECS )) || continue
+    mkdir "$STUCK/$p-$since" 2>/dev/null || continue
+    cmd="$(cat "$d/cmd" 2>/dev/null)"; cwd=""
+    [[ "$cmd" == *" :: "* ]] && { cwd="${cmd%% :: *}"; cmd="${cmd#* :: }"; }
+    cmd="$(printf '%s' "$cmd" | tr '\n\t' '  ' | cut -c1-200)"
+    run="$(fmt_dur "$age")"
+    log "stuck pid=$p run=${age}s limit=${STUCK_SECS}s cwd=$cwd cmd=$cmd"
+    notify_user "HeavyLock" "pid $p has run $run (limit $(fmt_dur "$STUCK_SECS")); it no longer counts towards MIN. cwd $cwd | $(printf '%s' "$cmd" | cut -c1-80) | to stop it: kill -TERM $p"
+  done
+  # forget markers of jobs that are gone (a reused pid has a different start time, so a different marker)
+  for m in "$STUCK"/*; do
+    [[ -d "$m" ]] || continue
+    mark="${m##*/}"; alive "${mark%%-*}" || rmdir "$m" 2>/dev/null
+  done
+  return 0
+}
+
+# 7300 -> 2h01m, 90 -> 1m30s
+fmt_dur() {
+  local s="$1"
+  if (( s >= 3600 )); then printf '%dh%02dm' $(( s / 3600 )) $(( s % 3600 / 60 ))
+  elif (( s >= 60 )); then printf '%dm%02ds' $(( s / 60 )) $(( s % 60 ))
+  else printf '%ds' "$s"; fi
 }
 
 # head of the queue: the oldest bump marker with a live ticket, else the oldest ticket (same second
@@ -257,20 +315,22 @@ hook() {
 status() {
   local json=0 d p cmd since q first=1 queued=0
   [[ "${1:-}" == "--json" ]] && json=1
-  local now; now=$(date +%s)
-  if (( json )); then printf '{"version":"%s","ncpu":%s,"max":%s,"running":[' "$HEAVY_VERSION" "$NCPU" "$MAX"; fi
+  local now; now=$(now_epoch)
+  if (( json )); then printf '{"version":"%s","ncpu":%s,"max":%s,"stuck_secs":%s,"running":[' "$HEAVY_VERSION" "$NCPU" "$MAX" "$STUCK_SECS"; fi
   for d in "$DIR"/*/; do
     [[ -d "$d" ]] || continue
     p="$(cat "$d/pid" 2>/dev/null)"; alive "$p" || continue
     cmd="$(cat "$d/cmd" 2>/dev/null)"; since=$(stat -f %m "$d")
+    local stuck=false; (( STUCK_SECS > 0 && now - since > STUCK_SECS )) && stuck=true
     if (( json )); then
       local cwd="" cpu rss
       [[ "$cmd" == *" :: "* ]] && cwd="${cmd%% :: *}"
       read -r cpu rss <<<"$(proc_usage "$p")"
       (( first )) || printf ','; first=0
-      printf '{"pid":%s,"since":%s,"cwd":"%s","cpu":%s,"rss":%s,"cmd":"%s"}' "$p" "$since" "$(json_escape "$cwd")" "${cpu:-0}" "${rss:-0}" "$(json_escape "$cmd")"
+      printf '{"pid":%s,"since":%s,"stuck":%s,"cwd":"%s","cpu":%s,"rss":%s,"cmd":"%s"}' "$p" "$since" "$stuck" "$(json_escape "$cwd")" "${cpu:-0}" "${rss:-0}" "$(json_escape "$cmd")"
     else
       printf 'running  %6ss  pid %-6s %s\n' "$(( now - since ))" "$p" "$cmd"
+      [[ "$stuck" == true ]] && printf '         stuck: over %s, not counted towards MIN; stop it with: kill -TERM %s\n' "$(fmt_dur "$STUCK_SECS")" "$p"
     fi
   done
   if (( json )); then printf '],"queued":['; first=1; fi
@@ -462,7 +522,7 @@ cancel_cmd() {
   echo "cancelled queued pid $pid"
 }
 
-CONFIG_KEYS="MIN MAX RESERVE_CORES MIN_FREE_PCT WARM_SECS WARM_CORES POLL AGENT_MODE"
+CONFIG_KEYS="MIN MAX RESERVE_CORES MIN_FREE_PCT WARM_SECS WARM_CORES POLL STUCK_SECS AGENT_MODE"
 
 config_json() {
   local k v first=1
@@ -470,7 +530,7 @@ config_json() {
   for k in $CONFIG_KEYS; do
     case "$k" in
       MIN) v=$MIN ;; MAX) v=$MAX ;; RESERVE_CORES) v=$RESERVE ;; MIN_FREE_PCT) v=$MIN_FREE ;;
-      WARM_SECS) v=$WARM_SECS ;; WARM_CORES) v=$WARM_CORES ;; POLL) v=$POLL ;; AGENT_MODE) v=$AGENT_MODE ;;
+      WARM_SECS) v=$WARM_SECS ;; WARM_CORES) v=$WARM_CORES ;; POLL) v=$POLL ;; STUCK_SECS) v=$STUCK_SECS ;; AGENT_MODE) v=$AGENT_MODE ;;
     esac
     if [[ "$v" =~ ^[0-9]+$ ]]; then printf ',"%s":%s' "$k" "$v"; else printf ',"%s":"%s"' "$k" "$(json_escape "$v")"; fi
   done
@@ -505,6 +565,7 @@ MIN_FREE_PCT   $MIN_FREE
 WARM_SECS      $WARM_SECS
 WARM_CORES     $WARM_CORES
 POLL           $POLL
+STUCK_SECS     $STUCK_SECS   (a job running longer is reported once and no longer holds a MIN slot; 0 = off)
 AGENT_MODE     $AGENT_MODE
 RULES          $RULES
 EOF
@@ -711,7 +772,8 @@ ticket="$QDIR/$(date +%s)-$(printf '%07d' "$me")"
 holder="$DIR/h-$me"
 printf 'v2 %s\n' "$(proc_start "$me")" >"$ticket"
 t_enq=$(date +%s)
-cleanup() { rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")"; rm -rf "$holder"; }
+watcher=""
+cleanup() { [[ -n "$watcher" ]] && kill "$watcher" 2>/dev/null; rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")"; rm -rf "$holder"; }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
@@ -721,7 +783,7 @@ while :; do
     gate_state
     h="$G_HOLD"; young="$G_YOUNG"; busy="$G_BUSY"; free="$G_FREE"
     ok="$G_ADMIT"
-  if (( ok )); then if (( h < MIN )); then why="min"; else why="load"; fi; fi
+  if (( ok )); then if (( h - G_STUCK < MIN )); then why="min"; else why="load"; fi; fi
     if (( ok )) && mkdir "$holder" 2>/dev/null; then
       echo "$me" >"$holder/pid"
       printf '%s :: %s\n' "$PWD" "$*" >"$holder/cmd"
@@ -738,6 +800,11 @@ log "start pid=$me wait=$((t_start - t_enq))s holders=$((h + 1)) warm=$young cpu
 # run the child in the background so INT/TERM can be forwarded immediately; <&0 keeps stdin
 HEAVY_LOCK_HELD=1 "$@" <&0 &
 child=$!
+# report this job once it passes STUCK_SECS, even when nobody is queued behind it
+if (( STUCK_SECS > 0 )); then
+  ( while alive "$child"; do sleep "${HEAVY_STUCK_POLL:-30}"; stuck_scan; done ) >/dev/null 2>&1 </dev/null &
+  watcher=$!
+fi
 trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=130(INT) cmd=$cmd_short"; cleanup; exit 130' INT
 trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=143(TERM) cmd=$cmd_short"; cleanup; exit 143' TERM
 wait "$child"

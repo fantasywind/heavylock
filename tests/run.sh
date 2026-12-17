@@ -30,7 +30,7 @@ check() { if eval "$2"; then ok "$1"; else bad "$1" "${3:-}"; fi; }
 
 fresh() {
   export HEAVY_HOME="$TMP/$1" HEAVY_CONFIG="$TMP/$1.config" HEAVY_RULES="$TMP/$1.rules"
-  unset HEAVY_TEST_BUSY HEAVY_MAX HEAVY_MIN HEAVY_RESERVE_CORES HEAVY_WARM_SECS HEAVY_WARM_CORES HEAVY_AGENT_MODE
+  unset HEAVY_TEST_BUSY HEAVY_MAX HEAVY_MIN HEAVY_RESERVE_CORES HEAVY_WARM_SECS HEAVY_WARM_CORES HEAVY_AGENT_MODE HEAVY_STUCK_SECS HEAVY_STUCK_POLL HEAVY_TEST_NOW
   : >"$HEAVY_CONFIG"
 }
 starts() { grep -c $'\tstart' "$HEAVY_HOME/heavy.log" 2>/dev/null || echo 0; }
@@ -266,6 +266,88 @@ printf 'v2 Thu Jan  1 00:00:00 1970\n' >"$HEAVY_HOME/queue/$(ls "$HEAVY_HOME/que
 out="$("$HEAVY" cancel "$b" 2>&1)"; rc=$?
 check "cancel refuses when the ticket start time does not match" 'kill -0 "$b" 2>/dev/null && [[ $rc == 1 ]]' "rc=$rc out=$out"
 kill -TERM "$b" 2>/dev/null; wait "$b" 2>/dev/null; wait "$a" 2>/dev/null
+
+echo "stuck holder"
+# The machine is "busy", so only the MIN guarantee can admit. Time is injected with HEAVY_TEST_NOW (the waiter's
+# clock runs ahead of the holder's start), and notifications go to $HEAVY_HOME/notifications.test, never to macOS.
+fresh stuck-young
+export HEAVY_TEST_BUSY=999 HEAVY_MAX=8 HEAVY_MIN=1 HEAVY_STUCK_SECS=7200
+"$HEAVY" sleep 6 & a=$!
+sleep 0.7
+HEAVY_TEST_NOW=$(( $(date +%s) + 100 )) "$HEAVY" true & b=$!
+sleep 2.5
+check "a job within the threshold still holds the MIN slot" '[[ $(starts) == 1 ]]' "started=$(starts)"
+kill -TERM "$b"; wait "$b" 2>/dev/null
+wait "$a"
+
+fresh stuck-over
+export HEAVY_TEST_BUSY=999 HEAVY_MAX=8 HEAVY_MIN=1 HEAVY_STUCK_SECS=7200
+"$HEAVY" sleep 6 & a=$!
+sleep 0.7
+HEAVY_TEST_NOW=$(( $(date +%s) + 7300 )) "$HEAVY" true & b=$!
+sleep 2.5
+check "a job past the threshold no longer counts towards MIN: the next one is admitted" '[[ $(starts) == 2 ]]' "started=$(starts)"
+wait "$b" 2>/dev/null
+out="$(HEAVY_TEST_NOW=$(( $(date +%s) + 7300 )) "$HEAVY" status)"
+check "status marks the stuck job and shows how to stop it" '[[ "$out" == *"stuck: over 2h00m"* && "$out" == *"kill -TERM $a"* ]]' "$out"
+out="$(HEAVY_TEST_NOW=$(( $(date +%s) + 7300 )) "$HEAVY" status --json)"
+check "status --json flags the stuck job" '[[ "$out" == *"\"stuck_secs\":7200"* && "$out" == *"\"stuck\":true"* ]]' "$out"
+out="$("$HEAVY" status --json)"
+check "status --json does not flag a young job" '[[ "$out" == *"\"stuck\":false"* ]]' "$out"
+wait "$a"
+
+fresh stuck-max
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=1 HEAVY_MIN=1 HEAVY_STUCK_SECS=7200
+"$HEAVY" sleep 5 & a=$!
+sleep 0.7
+HEAVY_TEST_NOW=$(( $(date +%s) + 7300 )) "$HEAVY" true & b=$!
+sleep 2.5
+check "a stuck job still counts towards MAX" '[[ $(starts) == 1 ]]' "started=$(starts)"
+kill -TERM "$b"; wait "$b" 2>/dev/null
+wait "$a"
+
+fresh stuck-off
+export HEAVY_TEST_BUSY=999 HEAVY_MAX=8 HEAVY_MIN=1 HEAVY_STUCK_SECS=0
+"$HEAVY" sleep 6 & a=$!
+sleep 0.7
+HEAVY_TEST_NOW=$(( $(date +%s) + 999999 )) "$HEAVY" true & b=$!
+sleep 2.5
+check "STUCK_SECS=0 turns it off: the job keeps the MIN slot however long it runs" '[[ $(starts) == 1 ]]' "started=$(starts)"
+out="$(HEAVY_TEST_NOW=$(( $(date +%s) + 999999 )) "$HEAVY" status)"
+check "STUCK_SECS=0 shows no stuck marker" '[[ "$out" != *"stuck:"* ]]' "$out"
+kill -TERM "$b"; wait "$b" 2>/dev/null
+wait "$a"
+check "STUCK_SECS=0 never notifies" '[[ ! -e "$HEAVY_HOME/notifications.test" ]] && ! grep -q $'"'"'\tstuck pid='"'"' "$HEAVY_HOME/heavy.log"'
+
+fresh stuck-notify
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_MIN=1 HEAVY_STUCK_SECS=7200 HEAVY_STUCK_POLL=1
+# the holder's own clock is ahead, so its watcher reports it within a second; it keeps polling for four more
+HEAVY_TEST_NOW=$(( $(date +%s) + 7300 )) "$HEAVY" sleep 5 & a=$!
+sleep 4
+n="$HEAVY_HOME/notifications.test"
+check "reports the job once, with the stop command" '[[ $(wc -l <"$n") -eq 1 && "$(cat "$n")" == HeavyLock$'"'"'\t'"'"'*"pid $a has run 2h01m"*"kill -TERM $a"* ]]' "$(cat "$n" 2>/dev/null)"
+check "the notification names the directory and command" '[[ "$(cat "$n")" == *"cwd $PWD"* && "$(cat "$n")" == *"sleep 5"* ]]' "$(cat "$n" 2>/dev/null)"
+check "heavy.log gets one stuck line" '[[ $(grep -c $'"'"'\tstuck pid='"'"'"$a" "$HEAVY_HOME/heavy.log") -eq 1 ]]' "$(cat "$HEAVY_HOME/heavy.log")"
+wait "$a"
+check "the job was not signalled (heavy never terminates it)" '[[ "$(grep -c "rc=0 " "$HEAVY_HOME/heavy.log")" == 1 ]]' "$(cat "$HEAVY_HOME/heavy.log")"
+check "the marker is removed once the job is gone" '[[ $(ls "$HEAVY_HOME/stuck" | wc -l) -le 1 ]]'
+
+fresh stuck-cleanup
+export HEAVY_TEST_BUSY=999 HEAVY_MAX=8 HEAVY_MIN=1 HEAVY_STUCK_SECS=7200
+"$HEAVY" sleep 30 & a=$!
+sleep 0.7
+pkill -KILL -P "$a"; kill -KILL "$a"; wait "$a" 2>/dev/null
+out="$(HEAVY_TEST_NOW=$(( $(date +%s) + 7300 )) "$HEAVY" echo after)"
+check "a dead holder is still cleaned up and the queue moves on" '[[ "$out" == after && -z "$(ls "$HEAVY_HOME/holders")" ]]' "out=$out holders=$(ls "$HEAVY_HOME/holders")"
+unset HEAVY_STUCK_SECS HEAVY_STUCK_POLL HEAVY_MIN HEAVY_MAX HEAVY_TEST_BUSY
+
+fresh stuck-config
+out="$("$HEAVY" config --json)"
+check "STUCK_SECS defaults to two hours" '[[ "$out" == *"\"STUCK_SECS\":7200"* ]]' "$out"
+"$HEAVY" config set STUCK_SECS 0 >/dev/null
+out="$("$HEAVY" config)"
+check "config set accepts 0 (off) for STUCK_SECS" '[[ "$out" == *"STUCK_SECS     0"* ]]' "$out"
+check "config set rejects a non-number for STUCK_SECS" '! "$HEAVY" config set STUCK_SECS soon 2>/dev/null'
 
 echo "config json and set"
 fresh cfgjson
