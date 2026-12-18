@@ -48,7 +48,7 @@ out="$(HEAVY_LOCK_HELD=1 "$HEAVY" mode)"
 check "subcommands still work when nested" '[[ "$out" == guide ]]'
 
 fresh burst
-export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_WARM_CORES=1 HEAVY_RESERVE_CORES=0
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_WARM_CORES=1 HEAVY_RESERVE_CORES=0 HEAVY_TEST_PRESSURE=1 HEAVY_TEST_FREE=90
 # the queue head is re-evaluated every POLL (1 s), so four jobs are in within about three seconds
 for _ in 1 2 3 4; do "$HEAVY" sleep 5 & done
 sleep 4
@@ -57,7 +57,7 @@ wait
 
 fresh warm
 # limit = NCPU - RESERVE = 2 cores; each warming job reserves 1 -> two admitted, the rest wait for warm-up to end
-export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_WARM_CORES=1 HEAVY_WARM_SECS=4 HEAVY_RESERVE_CORES=$((NCPU - 2))
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_WARM_CORES=1 HEAVY_WARM_SECS=4 HEAVY_RESERVE_CORES=$((NCPU - 2)) HEAVY_TEST_PRESSURE=1 HEAVY_TEST_FREE=90
 for _ in 1 2 3 4; do "$HEAVY" sleep 6 & done
 sleep 2.5
 n1=$(starts)
@@ -67,7 +67,7 @@ check "warm-up reservation holds back further admissions" '[[ $n1 == 3 && $n2 ==
 wait
 
 fresh max
-export HEAVY_TEST_BUSY=0 HEAVY_MAX=2 HEAVY_WARM_CORES=0
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=2 HEAVY_WARM_CORES=0 HEAVY_TEST_PRESSURE=1 HEAVY_TEST_FREE=90
 for _ in 1 2 3; do "$HEAVY" sleep 3 & done
 sleep 2
 check "never exceeds MAX" '[[ $(starts) == 2 ]]' "started=$(starts)"
