@@ -33,6 +33,9 @@ APP="$OUT/HeavyLock.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/bin"
 cp "$BIN_DIR/HeavyLock" "$APP/Contents/MacOS/HeavyLock"
+# heavyd sits next to the app executable; bin/heavy finds it from Contents/Resources/bin (heavy daemon install)
+cp "$BIN_DIR/heavyd" "$APP/Contents/MacOS/heavyd"
+chmod +x "$APP/Contents/MacOS/heavyd"
 cp -R "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/"
 cp -R "$ROOT/app/Resources/"*.lproj "$APP/Contents/Resources/"
 cp "$ROOT/app/Resources/AppIcon.icns" "$APP/Contents/Resources/"
@@ -69,7 +72,7 @@ opts=(--force --sign "$SIGN_IDENTITY")
 [[ "$SIGN_IDENTITY" != "-" ]] && opts+=(--options runtime --timestamp)
 SP="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
 for item in "$SP/XPCServices/Installer.xpc" "$SP/XPCServices/Downloader.xpc" "$SP/Autoupdate" "$SP/Updater.app" \
-            "$APP/Contents/Frameworks/Sparkle.framework" "$APP/Contents/Resources/bin/heavy"; do
+            "$APP/Contents/Frameworks/Sparkle.framework" "$APP/Contents/Resources/bin/heavy" "$APP/Contents/MacOS/heavyd"; do
   [[ -e "$item" ]] && codesign "${opts[@]}" "$item"
 done
 codesign "${opts[@]}" "$APP"

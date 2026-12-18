@@ -6,8 +6,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 V="$1"
 cd "$ROOT/dist"
+# the daemon ships inside the app; refuse to package a bundle without a signed heavyd
+[[ -x HeavyLock.app/Contents/MacOS/heavyd ]] || { echo "heavyd missing from HeavyLock.app" >&2; exit 1; }
+codesign --verify --strict HeavyLock.app/Contents/MacOS/heavyd
 rm -f "HeavyLock-$V.zip" "heavy-$V.tar.gz" appcast.xml SHA256SUMS
 ditto -c -k --keepParent HeavyLock.app "HeavyLock-$V.zip"
+listing="$(unzip -l "HeavyLock-$V.zip")"
+[[ "$listing" == *"HeavyLock.app/Contents/MacOS/heavyd"* ]] || { echo "heavyd missing from HeavyLock-$V.zip" >&2; exit 1; }
 tar -czf "heavy-$V.tar.gz" -C "$ROOT" bin/heavy LICENSE README.md
 
 sign_update="$ROOT/app/.build/artifacts/sparkle/Sparkle/bin/sign_update"
