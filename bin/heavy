@@ -671,7 +671,11 @@ xml_escape() {
 find_heavyd() {
   local self dir c
   if [[ -n "${HEAVY_HEAVYD:-}" ]]; then echo "$HEAVY_HEAVYD"; return 0; fi
-  self="$0"; [[ -L "$self" ]] && self="$(readlink "$self")"
+  self="$0"
+  while [[ -L "$self" ]]; do   # Homebrew links bin/heavy to the app's copy; follow relative links too
+    c="$(readlink "$self")"
+    case "$c" in /*) self="$c" ;; *) self="$(dirname "$self")/$c" ;; esac
+  done
   dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd -P)" || return 1
   for c in "$dir/heavyd" "$dir/../../MacOS/heavyd" "$HOME/.local/bin/heavyd"; do
     if [[ -x "$c" && ! -d "$c" ]]; then echo "$(cd "$(dirname "$c")" && pwd -P)/$(basename "$c")"; return 0; fi

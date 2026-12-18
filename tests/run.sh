@@ -484,6 +484,19 @@ out="$("$HEAVY" daemon uninstall 2>&1)"; rc=$?
 check "uninstall boots the job out and removes the plist" '[[ $rc == 0 && ! -e "$plist" && ! -e "$TMP/loaded" && "$(tail -1 "$TMP/launchctl.calls")" == "bootout gui/0000/io.github.fantasywind.heavylock.heavyd" ]]' "rc=$rc $out"
 out="$(HEAVY_HEAVYD="$TMP/missing" "$HEAVY" daemon install 2>&1)"; rc=$?
 check "install fails cleanly when heavyd is missing" '[[ $rc == 1 && ! -e "$plist" ]]' "rc=$rc $out"
+# a cask layout: bin/heavy is a (relative or absolute) link into HeavyLock.app/Contents/Resources/bin, heavyd sits in Contents/MacOS
+app="$TMP/cask/HeavyLock.app/Contents"; mkdir -p "$app/Resources/bin" "$app/MacOS" "$TMP/cask/brewbin"
+cp "$HEAVY" "$app/Resources/bin/heavy"; cp "$TMP/heavyd" "$app/MacOS/heavyd"
+ln -s "../HeavyLock.app/Contents/Resources/bin/heavy" "$TMP/cask/brewbin/heavy-rel"
+ln -s "$app/Resources/bin/heavy" "$TMP/cask/brewbin/heavy-abs"
+unset HEAVY_HEAVYD
+for l in heavy-rel heavy-abs; do
+  out="$(cd / && "$TMP/cask/brewbin/$l" daemon install 2>&1)"; rc=$?
+  check "install finds heavyd in the app bundle through the $l link" '[[ $rc == 0 && "$(plutil -extract ProgramArguments.0 raw "$plist")" == "$(cd "$app/MacOS" && pwd -P)/heavyd" ]]' "rc=$rc $out"
+  check "the $l plist keeps the label and logs into the state directory" '[[ "$(plutil -extract Label raw "$plist")" == io.github.fantasywind.heavylock.heavyd && "$(plutil -extract StandardOutPath raw "$plist")" == "$HEAVY_HOME/heavyd.log" ]]'
+  "$HEAVY" daemon uninstall >/dev/null 2>&1
+done
+export HEAVY_HEAVYD="$TMP/heavyd"
 check "the real LaunchAgents directory is unchanged after the daemon tests" '[[ "$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E "lilas|heavy|waitboard")" == "$la_before" ]]'
 unset HEAVY_HEAVYD
 
