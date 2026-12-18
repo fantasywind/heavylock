@@ -19,5 +19,6 @@ cask "heavylock" do
   zap trash: [
     "~/.config/heavylock",
     "~/.local/state/heavylock",
+    "~/Library/LaunchAgents/io.github.fantasywind.heavylock.heavyd.plist",
   ]
 end
