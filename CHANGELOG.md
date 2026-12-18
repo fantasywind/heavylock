@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2 — 2026-12-19
+
+### Added
+
+- The release zip and the Homebrew cask now include `heavyd`, signed with Developer ID and notarized with the app (`HeavyLock.app/Contents/MacOS/heavyd`). The cask also links it into Homebrew's `bin`.
+
+### Fixed
+
+- `heavy daemon install` finds `heavyd` after a cask install, including when `heavy` is reached through a relative symlink.
+- Packaging fails when `heavyd` is missing from the app bundle or the zip.
+
 ## 0.3.1 — 2026-12-17
 
 ### Added
