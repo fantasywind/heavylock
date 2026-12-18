@@ -51,7 +51,7 @@ brew trust fantasywind/heavylock     # recent Homebrew versions require trusting
 brew install --cask heavylock
 ```
 
-`heavy` is linked into Homebrew's `bin`. The app updates itself through Sparkle, or with `brew upgrade`.
+`heavy` and `heavyd` are linked into Homebrew's `bin`; `heavyd` itself lives in `HeavyLock.app/Contents/MacOS`. Run `heavy daemon install` to keep it running as a launchd agent (`io.github.fantasywind.heavylock.heavyd`, socket `~/.local/state/heavylock/heavyd.sock`); while it runs the app only shows its status. The app updates itself through Sparkle, or with `brew upgrade`.
 
 ### Download
 
