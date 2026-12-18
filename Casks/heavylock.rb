@@ -12,6 +12,7 @@ cask "heavylock" do
 
   app "HeavyLock.app"
   binary "#{appdir}/HeavyLock.app/Contents/Resources/bin/heavy"
+  binary "#{appdir}/HeavyLock.app/Contents/MacOS/heavyd"
 
   uninstall quit: "io.github.fantasywind.heavylock"
 
