@@ -582,12 +582,20 @@ wait "$a" 2>/dev/null
 check "a fifo among the session files is skipped" '[[ $opened == 0 && "$(cat "$TMP/fifo.out")" == "Past the fifo" ]]' "opened=$opened $(cat "$TMP/fifo.out")"
 rm -f "$sdir/aa.json"
 
-# a state directory this run creates is private; one that was there keeps its mode
-HEAVY_HOME="$TMP/private/state" "$HEAVY" true
-check "a new state directory is private" '[[ "$(stat -f %Lp "$TMP/private/state")" == 700 ]]' "$(stat -f %Lp "$TMP/private/state")"
-mkdir -p "$TMP/shared"; chmod 755 "$TMP/shared"
-HEAVY_HOME="$TMP/shared" "$HEAVY" true
-check "an existing state directory keeps its mode" '[[ "$(stat -f %Lp "$TMP/shared")" == 755 ]]' "$(stat -f %Lp "$TMP/shared")"
+# the state directory is private, and what is made in it; the command that runs keeps its own umask
+modes='cd "$HEAVY_HOME" && stat -f "%Lp %N" . holders queue prio awake holders/* holders/*/* awake/*'
+for mask in 022 002; do
+  out="$(umask $mask; HEAVY_HOME="$TMP/private-$mask/state" "$HEAVY" sh -c "umask; : >\"$TMP/made-$mask\"; $modes")"
+  check "the command keeps umask $mask" '[[ "$(sed -n 1p <<<"$out")" == 0$mask && "$(stat -f %Lp "$TMP/made-$mask")" == $(printf %o $(( 0666 & ~0$mask ))) ]]' "$out"
+  check "everything in a new state directory is the owner's only (umask $mask)" '[[ $(grep -c . <<<"$out") -ge 12 ]] && ! sed 1d <<<"$out" | grep -qvE "^[0-7]00 "' "$out"
+done
+mkdir -p "$TMP/wide/state"; chmod 755 "$TMP/wide" "$TMP/wide/state"
+HEAVY_HOME="$TMP/wide/state" "$HEAVY" true
+check "a wider state directory is narrowed, its parent is not" '[[ "$(stat -f %Lp "$TMP/wide/state")" == 700 && "$(stat -f %Lp "$TMP/wide")" == 755 ]]' "$(stat -f %Lp "$TMP/wide/state" "$TMP/wide")"
+mkdir -p "$TMP/no-chmod" "$TMP/kept"; chmod 755 "$TMP/kept"
+printf '#!/bin/sh\nexit 1\n' >"$TMP/no-chmod/chmod"; /bin/chmod +x "$TMP/no-chmod/chmod"
+out="$(PATH="$TMP/no-chmod:$PATH" HEAVY_HOME="$TMP/kept" "$HEAVY" sh -c 'echo ran; exit 7' 2>"$TMP/err")"; rc=$?
+check "a directory that cannot be narrowed changes nothing for the command" '[[ "$out" == ran && $rc == 7 && ! -s "$TMP/err" && "$(stat -f %Lp "$TMP/kept")" == 755 ]]' "rc=$rc $(cat "$TMP/err")"
 
 # whatever goes wrong while reading, the command runs as before
 for broken in 'garbage{' '[1,2]' ''; do

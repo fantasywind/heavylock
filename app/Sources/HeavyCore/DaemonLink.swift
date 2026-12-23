@@ -28,7 +28,7 @@ public enum DaemonLink {
     public static func processAlive(_ pid: Int32) -> Bool { pid > 0 && (kill(pid, 0) == 0 || errno == EPERM) }
 
     public static func publish(state: String, snapshot: Snapshot, pid: Int32 = getpid(), version: String) throws {
-        try FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
+        try StateDirectory.prepare(state)
         let encoder = JSONEncoder()
         try encoder.encode(snapshot).write(to: URL(fileURLWithPath: snapshotPath(state)), options: .atomic)
         try encoder.encode(Heartbeat(pid: pid, ts: snapshot.now, version: version))
@@ -60,7 +60,7 @@ public enum DaemonLink {
 
     /// Take the single-instance lock. The returned descriptor must stay open for the life of the process.
     public static func acquireLock(state: String) -> Int32? {
-        try? FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
+        try? StateDirectory.prepare(state)
         let fd = open(lockPath(state), O_CREAT | O_RDWR, 0o644)
         guard fd >= 0 else { return nil }
         if flock(fd, LOCK_EX | LOCK_NB) != 0 { close(fd); return nil }

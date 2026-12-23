@@ -92,9 +92,7 @@ public final class HeavyIPCService: @unchecked Sendable {
 
     /// Bind the socket. The state directory is narrowed to 0700 first (the server refuses a looser one).
     public func start() throws {
-        try FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
-        let directory = (socketPath as NSString).deletingLastPathComponent
-        if directory == state { chmod(state, 0o700) }
+        try StateDirectory.prepare(state)
         try server.listen(path: socketPath)
     }
 

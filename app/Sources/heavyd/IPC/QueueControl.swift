@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 import Darwin
 import Foundation
+import HeavyCore
 
 public struct QueueControlError: Error, Equatable {
     public let message: String
@@ -69,11 +70,11 @@ public struct QueueControl: Sendable {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let line = Data("\(formatter.string(from: Date()))\t\(message)\n".utf8)
-        try? FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
+        try? StateDirectory.prepare(state)
         if let handle = FileHandle(forWritingAtPath: logPath) {
             handle.seekToEndOfFile(); handle.write(line); try? handle.close()
         } else {
-            FileManager.default.createFile(atPath: logPath, contents: line)
+            FileManager.default.createFile(atPath: logPath, contents: line, attributes: [.posixPermissions: 0o600])
         }
     }
 
@@ -84,6 +85,7 @@ public struct QueueControl: Sendable {
             let head = FileManager.default.contents(atPath: queueDir + "/" + name).map { String(decoding: $0.prefix(3), as: UTF8.self) }
             if head != "v2 " { throw QueueControlError("an older heavy ticket cannot be bumped; wait for it or cancel it") }
         }
+        try StateDirectory.prepare(state)
         try FileManager.default.createDirectory(atPath: prioDir, withIntermediateDirectories: true)
         let marker = "\(Int(Date().timeIntervalSince1970))-\(pid7(pid))"
         FileManager.default.createFile(atPath: prioDir + "/" + marker, contents: Data())

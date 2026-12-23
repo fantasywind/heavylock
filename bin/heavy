@@ -118,20 +118,24 @@ holder_awake() {
   f="$AWAKE/$p-$(stat -f %m "$d" 2>/dev/null || echo 0)"
   last=""; awake=""
   read -r last awake 2>/dev/null <"$f"
-  if [[ ! "$last" =~ ^[0-9]+$ || ! "$awake" =~ ^[0-9]+$ ]]; then last="$now"; awake=0; mkdir -p "$AWAKE"; printf '%s 0\n' "$now" >"$f.$$" 2>/dev/null && mv -f "$f.$$" "$f"; fi
+  if [[ ! "$last" =~ ^[0-9]+$ || ! "$awake" =~ ^[0-9]+$ ]]; then last="$now"; awake=0; (umask 077; mkdir -p "$AWAKE"; printf '%s 0\n' "$now" >"$f.$$") 2>/dev/null && mv -f "$f.$$" "$f"; fi
   delta=$(( now - last ))
   if (( delta > 0 && delta <= STUCK_GAP )); then
     awake=$(( awake + delta ))
   elif (( delta == 0 || (delta < 0 && -delta <= STUCK_GAP) )); then
     H_AWAKE="$awake"; return 0   # same instant, or a concurrent observer that is a moment ahead
   fi
-  printf '%s %s\n' "$now" "$awake" >"$f.$$" 2>/dev/null && mv -f "$f.$$" "$f"
+  (umask 077; printf '%s %s\n' "$now" "$awake" >"$f.$$") 2>/dev/null && mv -f "$f.$$" "$f"
   H_AWAKE="$awake"
 }
 
-# The state directory holds command lines: whoever creates it makes it private. One that exists is left as it is.
+# The state directory holds command lines: it is created private, and one of ours that is wider is narrowed. Its
+# parents are left alone, and whatever fails here does not stop the queue. What is made inside it is made under
+# "umask 077" in a subshell, so the command that runs keeps its own umask.
 private_state() {
-  [[ -d "$STATE" ]] || { mkdir -p "$STATE" && chmod 700 "$STATE"; } 2>/dev/null
+  [[ -d "$STATE" ]] || { mkdir -p "$(dirname "$STATE")" && mkdir -m 700 "$STATE"; } 2>/dev/null
+  [[ ! -O "$STATE" || "$(stat -L -f %Lp "$STATE" 2>/dev/null)" == *00 ]] || chmod 700 "$STATE" 2>/dev/null
+  return 0
 }
 
 log() {
@@ -221,8 +225,8 @@ notify_user() {
 stuck_report() {
   local d="$1" p="$2" awake="$3" since cmd cwd child="" kids
   since=$(stat -f %m "$d" 2>/dev/null || echo 0)
-  mkdir -p "$STUCK"
-  mkdir "$STUCK/$p-$since" 2>/dev/null || return 0
+  (umask 077; mkdir -p "$STUCK")
+  (umask 077; mkdir "$STUCK/$p-$since") 2>/dev/null || return 0
   is_heavy_process "$p" || return 0
   cmd="$(cat "$d/cmd" 2>/dev/null)"; cwd=""
   [[ "$cmd" == *" :: "* ]] && { cwd="${cmd%% :: *}"; cmd="${cmd#* :: }"; }
@@ -890,8 +894,7 @@ bump_cmd() {
     fi
   done
   private_state
-  mkdir -p "$PRIO"
-  : >"$PRIO/$(date +%s)-$(printf '%07d' "$pid")"
+  (umask 077; mkdir -p "$PRIO" && : >"$PRIO/$(date +%s)-$(printf '%07d' "$pid")")
   # the waiter may have been admitted meanwhile: do not leave a marker behind
   if ! ticket_of "$pid" >/dev/null; then rm -f "$PRIO"/*-"$(printf '%07d' "$pid")"; echo "heavy: pid $pid is not queued" >&2; return 1; fi
   log "bump  pid=$pid"
@@ -1200,7 +1203,7 @@ load_gate_config
 # ---------- gate ----------
 
 private_state
-mkdir -p "$DIR" "$QDIR" "$PRIO" "$AWAKE"
+(umask 077; mkdir -p "$DIR" "$QDIR" "$PRIO" "$AWAKE")
 me=$$
 ticket="$QDIR/$(date +%s)-$(printf '%07d' "$me")"
 holder="$DIR/h-$me"
@@ -1208,8 +1211,8 @@ read_session
 safe_command "$@"
 t_enq=$(date +%s)
 # line 1 is read by cancel and bump; the other lines describe the job
-printf 'v2 %s\nsession=%s\nsession_name=%s\ncwd=%s\ncmd=%s\n' "$(proc_start "$me")" "$SESSION_ID" \
-  "$(encode_field "$SESSION_NAME")" "$(one_line "$PWD")" "$(one_line "$SAFE_CMD")" >"$ticket"
+(umask 077; printf 'v2 %s\nsession=%s\nsession_name=%s\ncwd=%s\ncmd=%s\n' "$(proc_start "$me")" "$SESSION_ID" \
+  "$(encode_field "$SESSION_NAME")" "$(one_line "$PWD")" "$(one_line "$SAFE_CMD")" >"$ticket")
 watcher=""
 cleanup() {
   [[ -n "$watcher" ]] && kill "$watcher" 2>/dev/null
@@ -1225,13 +1228,16 @@ while :; do
     h="$G_HOLD"; young="$G_YOUNG"; busy="$G_BUSY"; free="$G_FREE"
     ok="$G_ADMIT"
   if (( ok )); then if (( h - G_STUCK < MIN )); then why="min"; else why="load"; fi; fi
-    if (( ok )) && mkdir "$holder" 2>/dev/null; then
+    if (( ok )) && (umask 077; mkdir "$holder") 2>/dev/null; then
       # pid comes last: a sampler that sees it finds the session and the command already there
-      printf '%s\n%s\n%s\n' "$SESSION_ID" "$SESSION_NAME" "$t_enq" 2>/dev/null >"$holder/session"
-      printf '%s :: %s\n' "$PWD" "$SAFE_CMD" >"$holder/cmd"
-      echo "$me" >"$holder/pid"
+      (
+        umask 077
+        printf '%s\n%s\n%s\n' "$SESSION_ID" "$SESSION_NAME" "$t_enq" 2>/dev/null >"$holder/session"
+        printf '%s :: %s\n' "$PWD" "$SAFE_CMD" >"$holder/cmd"
+        echo "$me" >"$holder/pid"
+      )
       since_key="$(stat -f %m "$holder" 2>/dev/null || echo 0)"   # the directory is not touched again
-      printf '%s 0\n' "$(now_epoch)" >"$AWAKE/$me-$since_key"
+      (umask 077; printf '%s 0\n' "$(now_epoch)" >"$AWAKE/$me-$since_key")
       rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")"
       break
       fi
@@ -1247,7 +1253,7 @@ HEAVY_LOCK_HELD=1 "$@" <&0 &
 child=$!
 # report this job once it passes STUCK_SECS, even when nobody is queued behind it
 if (( STUCK_SECS > 0 )); then
-  printf '%s\n' "$child" >"$AWAKE/$me-$since_key.child"
+  (umask 077; printf '%s\n' "$child" >"$AWAKE/$me-$since_key.child")
   (
     # ends with this heavy or the job, whichever goes first; a signal also ends the sleep it is waiting in
     sp=""

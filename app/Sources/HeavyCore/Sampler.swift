@@ -167,7 +167,7 @@ public final class Sampler {
 
     public init() {
         let st = HeavyConfig.load().state
-        try? FileManager.default.createDirectory(atPath: st, withIntermediateDirectories: true)
+        try? StateDirectory.prepare(st)
         db = DB(st + "/stats.db")
         db?.exec("""
         CREATE TABLE IF NOT EXISTS tasks (
@@ -307,7 +307,7 @@ public final class Sampler {
     @discardableResult
     public func acquireWriterLock() -> Bool {
         if writerFd != nil { return true }
-        try? FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
+        try? StateDirectory.prepare(state)
         let fd = open(DaemonLink.samplerLockPath(state), O_CREAT | O_RDWR, 0o644)
         guard fd >= 0 else { return false }
         if flock(fd, LOCK_EX | LOCK_NB) != 0 { close(fd); return false }

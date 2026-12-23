@@ -205,7 +205,7 @@ Other commands: `heavy status [--json]`, `heavy classify "<cmd>"`, `heavy versio
 
 ## Privacy
 
-Everything stays on your Mac. The log and history contain working directories and command lines and, for jobs started from Claude Code, the session's id and name. Job records and events are kept 90 days, samples 7 days; the log and database are readable by your user only. There is no telemetry and nothing is uploaded.
+Everything stays on your Mac. The log and history contain working directories and command lines and, for jobs started from Claude Code, the session's id and name. Job records and events are kept 90 days, samples 7 days; the state directory is mode 700 (a wider one of yours is narrowed), and the log and database are readable by your user only. There is no telemetry and nothing is uploaded.
 
 Likely secrets are replaced by `•••` before a command is stored, and again when it is shown. The command that runs is never changed. What is recognised:
 
