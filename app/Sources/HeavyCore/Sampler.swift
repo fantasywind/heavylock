@@ -1,9 +1,10 @@
 // Sampler: reads gate state and per-job CPU / memory once a second with system APIs, and writes
 // 5-second aggregates to SQLite (<state>/stats.db):
-//   tasks    one row per admitted job, kept 90 days
-//   samples  per-job 5 s average CPU and max memory, kept 3 days
-//   machine  machine CPU / free memory / running / queued every 5 s, kept 7 days
-//   events   start / end / hook events imported incrementally from heavy.log, kept 90 days
+//   tasks        one row per job (see JobStore.swift), kept 90 days
+//   samples      per-job 5 s average CPU and max memory, kept 7 days
+//   machine      machine CPU / free memory / running / queued every 5 s, kept 7 days
+//   machine_ext  further machine values of the same instants, kept 7 days
+//   events       start / end / hook events imported incrementally from heavy.log, kept 90 days
 // Cleanup runs hourly, incremental vacuum daily.
 // SPDX-License-Identifier: MIT
 import Darwin
@@ -26,7 +27,8 @@ public final class DB {
     }
     deinit { sqlite3_close(h) }
 
-    public func exec(_ sql: String) { sqlite3_exec(h, sql, nil, nil, nil) }
+    @discardableResult
+    public func exec(_ sql: String) -> Bool { sqlite3_exec(h, sql, nil, nil, nil) == SQLITE_OK }
 
     private func prepare(_ sql: String, _ args: [Any?]) -> OpaquePointer? {
         var st: OpaquePointer?
@@ -43,10 +45,12 @@ public final class DB {
         return st
     }
 
-    public func run(_ sql: String, _ args: [Any?] = []) {
-        guard let st = prepare(sql, args) else { return }
-        sqlite3_step(st)
+    @discardableResult
+    public func run(_ sql: String, _ args: [Any?] = []) -> Bool {
+        guard let st = prepare(sql, args) else { return false }
+        let code = sqlite3_step(st)
         sqlite3_finalize(st)
+        return code == SQLITE_DONE || code == SQLITE_ROW
     }
 
     /// numeric columns as Double, text as String, NULL as nil
@@ -151,6 +155,8 @@ public final class Sampler {
     private var acc: [String: (entry: Entry, sumCpu: Double, n: Int, maxRss: Double)] = [:]
     private var machineAcc: (sum: Double, n: Int) = (0, 0)
     private var lastPersist: Double = 0
+    private var schemaReady = false
+    private var schemaRetryAt: Double = 0
     // derived from the database, refreshed every 5 s
     private var cachedStats = Stats(starts: 0, fails: 0, wait_median: nil, wait_max: nil)
     private var cachedUsage: [Usage] = []
@@ -332,6 +338,8 @@ public final class Sampler {
         guard let fd = writerFd else { return }
         close(fd)
         writerFd = nil
+        schemaReady = false   // whoever writes next may be an older version: derive its jobs on return
+        schemaRetryAt = 0
     }
 
     // MARK: One sample
@@ -429,11 +437,18 @@ public final class Sampler {
         lastPersist = now
         persistCount += 1
         guard let db else { return }
+        let jobs = wip.map { (pid: $0.pid, since: $0.since) }
+        if !schemaReady && now >= schemaRetryAt {
+            // until it succeeds, this process writes what version 1 did
+            schemaReady = JobStore.upgrade(db, live: jobs, project: projectOf)
+            if !schemaReady { schemaRetryAt = now + 60 }
+        }
         db.exec("BEGIN")
         let live = Set(wip.map(\.key))
         for (key, a) in acc where live.contains(key) {
             let e = a.entry, cpu = a.sumCpu / Double(max(a.n, 1))
-            db.run("INSERT INTO tasks(key, pid, started, cwd, project, cmd) VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING",
+            // the log keeps only the first 200 characters of a command: the running process has all of it
+            db.run("INSERT INTO tasks(key, pid, started, cwd, project, cmd) VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET cmd=excluded.cmd WHERE length(excluded.cmd) > length(COALESCE(tasks.cmd, ''))",
                    [key, e.pid, e.since, e.cwd, projectOf(e.cwd), e.cmd])
             db.run("INSERT INTO samples VALUES (?,?,?,?)", [key, now, cpu, Int(a.maxRss)])
             db.run("UPDATE tasks SET samples=samples+1, sum_cpu=sum_cpu+?, peak_cpu=MAX(peak_cpu, ?), peak_rss=MAX(peak_rss, ?), last_ts=? WHERE key=?",
@@ -446,7 +461,7 @@ public final class Sampler {
         db.run("INSERT OR REPLACE INTO machine VALUES (?,?,?,?,?)",
                [now, machineAcc.sum / Double(max(machineAcc.n, 1)), Int(free), wip.count, queueCount])
         machineAcc = (0, 0)
-        importLog(db)
+        importLog(db, live: jobs)
         cleanup(db, now)
         db.exec("COMMIT")
         refreshCache(db, now, liveKeys: Array(live))
@@ -459,39 +474,68 @@ public final class Sampler {
         return f
     }()
 
-    /// Incremental heavy.log import; restarts from the top when the file was rotated (new inode or shorter)
-    private func importLog(_ db: DB) {
+    /// Incremental heavy.log import; restarts from the top when the file was rotated (new inode or shorter), after
+    /// reading what was left of the rotated file.
+    private func importLog(_ db: DB, live: [(pid: Int, since: Double)]) {
         let path = logPath
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = (attrs[.size] as? NSNumber)?.intValue, let inode = (attrs[.systemFileNumber] as? NSNumber)?.stringValue else { return }
+        func identity(_ file: String) -> (size: Int, inode: String)? {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: file),
+                  let size = (attrs[.size] as? NSNumber)?.intValue, let inode = (attrs[.systemFileNumber] as? NSNumber)?.stringValue else { return nil }
+            return (size, inode)
+        }
+        guard let current = identity(path) else { return }
         var offset = Int(db.meta("log_offset") ?? "0") ?? 0
-        if db.meta("log_inode") != inode || size < offset { offset = 0 }
-        guard size > offset, let fh = FileHandle(forReadingAtPath: path) else { return }
+        let known = db.meta("log_inode")
+        var records: [JobRecord] = []
+        if known != current.inode || current.size < offset {
+            if let known, identity(path + ".1")?.inode == known { records += importLines(db, path + ".1", from: offset).records }
+            offset = 0
+        }
+        let read = current.size > offset ? importLines(db, path, from: offset) : (records: [], bytes: 0)
+        records += read.records
+        if schemaReady { _ = JobStore.apply(db, records, live: live, project: projectOf) }
+        if read.bytes > 0 || known != current.inode {
+            db.setMeta("log_offset", String(offset + read.bytes))
+            db.setMeta("log_inode", current.inode)
+        }
+    }
+
+    /// Adds the complete lines of `file` after `offset` to `events`; returns the job records among them.
+    private func importLines(_ db: DB, _ file: String, from offset: Int) -> (records: [JobRecord], bytes: Int) {
+        guard let fh = FileHandle(forReadingAtPath: file) else { return ([], 0) }
         defer { try? fh.close() }
-        try? fh.seek(toOffset: UInt64(offset))
-        guard let chunk = try? fh.readToEnd(), let lastNL = chunk.lastIndex(of: 0x0A) else { return }
+        try? fh.seek(toOffset: UInt64(max(offset, 0)))
+        guard let chunk = try? fh.readToEnd(), let lastNL = chunk.lastIndex(of: 0x0A) else { return ([], 0) }
         let complete = chunk[chunk.startIndex...lastNL]
-        let text = String(decoding: complete, as: UTF8.self)
-        for line in text.split(separator: "\n") {
+        var records: [JobRecord] = []
+        for line in String(decoding: complete, as: UTF8.self).split(separator: "\n") {
             let l = String(line)
             guard let g = regexGroups(#"^(\S+ \S+)\t(start|end|hook)\s+(.*)$"#, l),
                   let tsText = g[1], let ts = logDate.date(from: tsText)?.timeIntervalSince1970,
                   var kind = g[2], let rest = g[3] else { continue }
-            let pid = regexGroups(#"\bpid=(\d+)"#, rest).flatMap { $0[1] }.flatMap { Int($0) }
-            if kind == "hook", let action = regexGroups(#"\baction=(\w+)"#, rest)?[1] { kind = "hook:" + action }
-            func num(_ name: String) -> Int? { regexGroups(#"\b\#(name)=(\d+)"#, rest).flatMap { $0[1] }.flatMap { Int($0) } }
-            let cwd = regexGroups(#"\bcwd=(.*?) cmd="#, rest)?[1] ?? nil
-            let cmd = regexGroups(#"\bcmd=(.*)$"#, rest)?[1] ?? nil
-            db.run("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)", [ts, kind, pid, num("wait"), num("run"), num("rc"), cwd, cmd])
+            let record = JobRecord.parse(kind: kind, ts: ts, rest: rest)
+            let cwd: String?, cmd: String?, pid: Int?
+            if kind == "hook" {
+                if let action = regexGroups(#"\baction=(\w+)"#, rest)?[1] { kind = "hook:" + action }
+                pid = nil
+                cwd = regexGroups(#"\bcwd=(.*?) cmd="#, rest)?[1] ?? nil
+                cmd = regexGroups(#"\bcmd=(.*)$"#, rest)?[1] ?? nil
+            } else {
+                pid = record?.pid
+                cwd = record?.cwd
+                cmd = record?.cmd
+            }
+            db.run("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)", [ts, kind, pid, record?.wait, record?.run, record?.rc, cwd, cmd])
+            if let record { records.append(record) }
         }
-        db.setMeta("log_offset", String(offset + complete.count))
-        db.setMeta("log_inode", inode)
+        return (records, complete.count)
     }
 
     private func cleanup(_ db: DB, _ now: Double) {
         guard now - (Double(db.meta("last_cleanup") ?? "0") ?? 0) >= 3600 else { return }
-        db.run("DELETE FROM samples WHERE ts < ?", [now - 3 * 86400])
+        db.run("DELETE FROM samples WHERE ts < ?", [now - 7 * 86400])
         db.run("DELETE FROM machine WHERE ts < ?", [now - 7 * 86400])
+        if schemaReady { db.run("DELETE FROM machine_ext WHERE ts < ?", [now - 7 * 86400]) }
         db.run("DELETE FROM tasks WHERE ended IS NOT NULL AND ended < ?", [now - 90 * 86400])
         db.run("DELETE FROM events WHERE ts < ?", [now - 90 * 86400])
         db.setMeta("last_cleanup", String(now))
