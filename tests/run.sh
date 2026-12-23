@@ -614,9 +614,44 @@ check "the end line of a terminated job carries its key" '[[ "$(tail -1 "$HEAVY_
 unset CLAUDE_CODE_SESSION_ID CLAUDE_PID
 export CLAUDE_CONFIG_DIR="$TMP/claude"
 
-echo "status of jobs"
+echo "query commands"
 fresh query
 export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
+export HEAVY_LAUNCH_AGENTS_DIR="$TMP/query-agents"
+mkdir -p "$TMP/query-home" "$TMP/fake bin" "$HEAVY_LAUNCH_AGENTS_DIR"
+# a stand-in heavyd of the given version that records how it was called
+fake_heavyd() {
+  printf '#!/bin/sh\necho "$*" >>"%s"\nif [ "$1" = --version ]; then echo "heavyd %s"; exit 0; fi\necho "ran: $*"; exit 7\n' "$TMP/heavyd.calls" "$2" >"$1"
+  chmod +x "$1"
+}
+fake_heavyd "$TMP/fake bin/new" 0.4.0
+fake_heavyd "$TMP/fake bin/old" 0.3.2
+fake_heavyd "$TMP/fake bin/future" 1.0.0
+# HOME without ~/.local/bin/heavyd, so only what the test names is found
+q() { HOME="$TMP/query-home" "$HEAVY" "$@"; }
+
+for c in stats history show; do
+  : >"$TMP/heavyd.calls"
+  out="$(HEAVY_HEAVYD="$TMP/fake bin/new" q "$c" --json --range "1h x")"; rc=$?
+  check "$c is handed to heavyd query with its arguments and exit status" '[[ $rc == 7 && "$out" == "ran: query $c --json --range 1h x" ]]' "rc=$rc $out"
+  : >"$TMP/heavyd.calls"
+  out="$(HEAVY_HEAVYD="$TMP/fake bin/old" q "$c" --json)"; rc=$?
+  check "$c refuses an older heavyd and never runs it with query" '[[ $rc == 69 && "$out" == "$(cat "$ROOT/app/Tests/Fixtures/cli/error-heavyd-outdated.json")" && "$(cat "$TMP/heavyd.calls")" == --version ]]' "rc=$rc $out calls=$(cat "$TMP/heavyd.calls")"
+  : >"$TMP/heavyd.calls"
+  out="$(HEAVY_LOCK_HELD=1 HEAVY_HEAVYD="$TMP/fake bin/future" q "$c" --json)"
+  check "$c is a subcommand inside another heavy too" '[[ "$out" == "ran: query $c --json" ]]' "$out"
+done
+out="$(q stats --json --range now)"; rc=$?
+check "without any heavyd the error is JSON" '[[ $rc == 69 && "$out" == *"\"code\":\"HEAVYD_MISSING\""* ]] && printf "%s" "$out" | JSONV' "rc=$rc $out"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ProgramArguments</key><array><string>%s</string></array></dict></plist>\n' "$TMP/fake bin/new" \
+  >"$HEAVY_LAUNCH_AGENTS_DIR/io.github.fantasywind.heavylock.heavyd.plist"
+out="$(q history --json)"
+check "heavyd is found through the launch agent" '[[ "$out" == "ran: query history --json" ]]' "$out"
+mkdir -p "$TMP/named"
+printf '#!/bin/sh\necho "program %s $*"\n' stats >"$TMP/named/stats"; chmod +x "$TMP/named/stats"
+out="$(PATH="$TMP/named:$PATH" q -- stats now)"
+check "heavy -- stats still runs a program of that name" '[[ "$out" == "program stats now" ]]' "$out"
+
 export CLAUDE_CODE_SESSION_ID=00000000-0000-4000-8000-000000000009 CLAUDE_PID=909 CLAUDE_CONFIG_DIR="$TMP/query-claude"
 mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
 printf '{"sessionId":"%s","name":"Status 100%% check","nameSource":"user"}' "$CLAUDE_CODE_SESSION_ID" >"$CLAUDE_CONFIG_DIR/sessions/909.json"
@@ -685,6 +720,34 @@ printf '{"tool_input":{"command":"API_KEY=s3cr3t pnpm test"}}' | "$HEAVY" hook p
 check "the hook log line is redacted" 'grep -q "action=deny.*API_KEY=•••" "$HEAVY_HOME/heavy.log" && ! grep -q s3cr3t "$HEAVY_HOME/heavy.log"'
 unset HEAVY_AGENT_MODE HEAVY_MAX HEAVY_TEST_BUSY
 
+# the real sampler and queries, when a build of heavyd is named (HEAVY_E2E_HEAVYD=app/.build/debug/heavyd)
+if [[ -n "${HEAVY_E2E_HEAVYD:-}" ]]; then
+  echo "end to end with $HEAVY_E2E_HEAVYD"
+  fresh e2e
+  export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_HEAVYD="$(cd "$(dirname "$HEAVY_E2E_HEAVYD")" && pwd)/$(basename "$HEAVY_E2E_HEAVYD")"
+  export CLAUDE_CODE_SESSION_ID=00000000-0000-4000-8000-00000000000e CLAUDE_PID=909 CLAUDE_CONFIG_DIR="$TMP/query-claude"
+  printf '{"sessionId":"%s","name":"End to end","nameSource":"user"}' "$CLAUDE_CODE_SESSION_ID" >"$CLAUDE_CONFIG_DIR/sessions/909.json"
+  mkdir -p "$HEAVY_HOME"
+  "$HEAVY_HEAVYD" >"$HEAVY_HOME/heavyd.out" 2>&1 & d=$!
+  sleep 2
+  "$HEAVY" sh -c 'sleep 14' & a=$!
+  "$HEAVY" sh -c 'exit 3' short; true
+  sleep 9
+  out="$("$HEAVY" stats --json --range 1h)"
+  check "stats shows the running job with its session and usage" '[[ "$out" == *"\"state\":\"running\""* && "$out" == *"\"name\":\"End to end\""* && "$out" =~ \"cpu_cores_peak\":[0-9] && "$out" == *"\"state\":\"heavyd\""* ]] && printf "%s" "$out" | JSONV || printf "%s" "$out" | grep -q schema' "$(head -c 600 <<<"$out")"
+  wait "$a"
+  sleep 7
+  out="$("$HEAVY" history --json)"
+  check "history has both jobs, the short one too" '[[ "$out" == *"\"matched\":2"* && "$out" == *"\"exit_code\":3"* && "$out" == *"\"command\":\"sh -c sleep 14\""* ]]' "$out"
+  key="$(sed -n 's/.* key=\('"$a"'-[0-9]*\) .*/\1/p' "$HEAVY_HOME/heavy.log" | head -1)"
+  out="$("$HEAVY" show --json "$key")"
+  check "show has the curve" '[[ "$out" == *"\"samples_status\":\"ok\""* && "$out" == *"\"result\":\"ok\""* ]]' "$out"
+  check "the database is readable by the owner only" '[[ "$(stat -f %Lp "$HEAVY_HOME/stats.db")" == 600 ]]'
+  kill -TERM "$d"; wait "$d" 2>/dev/null
+  unset CLAUDE_CODE_SESSION_ID CLAUDE_PID HEAVY_HEAVYD
+  export CLAUDE_CONFIG_DIR="$TMP/claude"
+fi
+unset HEAVY_LAUNCH_AGENTS_DIR
 
 rm -rf "$TMP"
 echo

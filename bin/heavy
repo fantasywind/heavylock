@@ -6,6 +6,9 @@
 #   heavy status [--json]     show running and queued jobs (json adds cwd, cpu, rss per running job)
 #   heavy usage --json [--pid <pid>]   cpu and rss of each running job's process tree
 #   heavy events --json [--limit <n>]  the last n log entries (default 100) as a JSON array
+#   heavy stats --json --range now|1h|24h|7d   machine, running and queued jobs, load and who used it
+#   heavy history --json [options]   past jobs, newest first (see README)
+#   heavy show --json <key>   one job with its CPU and memory curve
 #   heavy config [--json]     show the effective configuration
 #   heavy config set <KEY> <value>   write a setting to the config file
 #   heavy bump <pid>          move a queued job to the head of the queue
@@ -44,7 +47,7 @@ if [[ "$SELF_NAME" != heavy* ]]; then
 elif [[ -n "${HEAVY_LOCK_HELD:-}" ]]; then
   # nested inside another heavy: run the command at once (subcommands still work as usual)
   case "${1:-}" in
-    ""|help|-h|--help|version|--version|status|usage|events|config|bump|cancel|classify|hook|mode|shim|daemon) ;;
+    ""|help|-h|--help|version|--version|status|usage|events|stats|history|show|config|bump|cancel|classify|hook|mode|shim|daemon) ;;
     --) shift; exec "$@" ;;
     *) exec "$@" ;;
   esac
@@ -804,7 +807,7 @@ RULES          $RULES
 EOF
 }
 
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; }
 
 SHIM_DIR="$(cfg SHIM_DIR "$HOME/.local/share/heavylock/shims")"
 
@@ -966,6 +969,32 @@ daemon_cmd() {
 
 # ---------- history queries ----------
 
+# heavyd for the queries: where find_heavyd looks, or else the one the launch agent runs
+query_heavyd() {
+  local bin plist
+  if bin="$(find_heavyd)" && [[ -x "$bin" && ! -d "$bin" ]]; then echo "$bin"; return 0; fi
+  plist="${HEAVY_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}/$DAEMON_LABEL.plist"
+  [[ -f "$plist" ]] || return 1
+  bin="$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$plist" 2>/dev/null)" || return 1
+  [[ -x "$bin" && ! -d "$bin" ]] && echo "$bin"
+}
+
+query_error() {
+  printf '{"error":{"code":"%s","message":"%s"},"schema":1}\n' "$1" "$(json_escape "$2")"
+  exit 69
+}
+
+# stats / history / show are answered by `heavyd query`. An older heavyd ignores arguments it does not know and
+# starts sampling, so its version is checked first.
+query_cmd() {
+  local bin version
+  bin="$(query_heavyd)" || query_error HEAVYD_MISSING "heavyd not found"
+  version="$("$bin" --version 2>/dev/null </dev/null)"; version="${version#heavyd }"
+  [[ "$version" =~ ^([0-9]+)\.([0-9]+) ]] && (( 10#${BASH_REMATCH[1]} > 0 || 10#${BASH_REMATCH[2]} >= 4 )) \
+    || query_error HEAVYD_OUTDATED "heavyd ${version:-of an unknown version} is older than heavy $HEAVY_VERSION"
+  exec "$bin" query "$@"
+}
+
 # ---------- shim mode ----------
 
 if [[ -n "${SHIM_TOOL:-}" ]]; then
@@ -982,6 +1011,7 @@ case "${1:-}" in
   status) shift; load_gate_config; status "$@"; exit $? ;;
   usage) shift; load_gate_config; usage_cmd "$@"; exit $? ;;
   events) shift; load_gate_config; events_cmd "$@"; exit $? ;;
+  stats|history|show) query_cmd "$@" ;;
   bump) shift; bump_cmd "$@"; exit $? ;;
   cancel) shift; cancel_cmd "$@"; exit $? ;;
   config)
