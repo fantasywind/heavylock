@@ -40,10 +40,10 @@ struct Job {
             }
         }
 
-        let wait: Int? = queued ? Int(max(context.now - (ticket?.since ?? context.now), 0))
-            : queuedAt.flatMap { q in started.map { Int(max($0 - q, 0).rounded()) } }
-        let run: Int? = queued ? nil : running ? Int(max(context.now - (started ?? context.now), 0))
-            : row?.run ?? ended.flatMap { e in started.map { Int(max(e - $0, 0)) } }
+        let wait: Int? = queued ? Query.whole(max(context.now - (ticket?.since ?? context.now), 0))
+            : queuedAt.flatMap { q in started.map { Query.whole(max($0 - q, 0).rounded()) } }
+        let run: Int? = queued ? nil : running ? Query.whole(max(context.now - (started ?? context.now), 0))
+            : row?.run ?? ended.flatMap { e in started.map { Query.whole(max(e - $0, 0)) } }
 
         let measured = !queued && (run ?? Self.minSampled) >= Self.minSampled
         let stored = measured && (row?.samples ?? 0) > 0 ? row : nil
@@ -103,8 +103,8 @@ struct Job {
             "cpu_cores_peak": .of(stored.map { max($0.peakCpu, current?.cpu ?? 0) / 100 }, places: 2),
             "cpu_cores_avg": .of(stored.map { $0.sumCpu / Double($0.samples) / 100 }, places: 2),
             "core_hours": .of(stored.map { $0.sumCpu / 100 * 5 / 3600 }, places: 4),
-            "memory_bytes": .of(current.map { Int($0.rss) * 1024 }),
-            "memory_bytes_peak": .of(stored.map { Int(max($0.peakRss, current?.rss ?? 0)) * 1024 }),
+            "memory_bytes": .of(current.map { Query.whole($0.rss * 1024) }),
+            "memory_bytes_peak": .of(stored.map { Query.whole(max($0.peakRss, current?.rss ?? 0) * 1024) }),
         ])
     }
 }

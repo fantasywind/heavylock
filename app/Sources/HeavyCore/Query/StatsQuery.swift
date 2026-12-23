@@ -129,7 +129,7 @@ struct StatsQuery {
         let b = Double(bucket)
         let to = (floor(context.now / b) + 1) * b
         let from = to - Double(count) * b
-        func index(_ ts: Double) -> Int { min(max(Int(floor((ts - from) / b)), 0), count - 1) }
+        func index(_ ts: Double) -> Int { min(max(Query.whole(floor((ts - from) / b)), 0), count - 1) }
         let slot = "CAST((ts - ?) / ? AS INTEGER)"
         let window: [Any?] = [from, bucket, from, to]
 
@@ -181,7 +181,8 @@ struct StatsQuery {
         // +started keeps the planner on the index over `ended`, which is the selective one
         for r in try db.rows("SELECT \(TaskRow.columns) FROM tasks WHERE (ended >= ? OR ended IS NULL) AND +started <= ?", [from, to]) {
             guard let row = TaskRow(r) else { continue }
-            let end = row.ended ?? (live.contains(row.key) ? context.now : row.lastSample ?? row.started)
+            // a clock set back can leave a running job, or its last sample, before its start
+            let end = max(row.ended ?? (live.contains(row.key) ? context.now : row.lastSample ?? row.started), row.started)
             guard end >= from else { continue }
             let seconds = name == "7d" ? row.sumCpu / 100 * 5 : used[row.key] ?? 0
             let project = Redactor.redact(ProjectLabel.split(row.project).project).text

@@ -490,7 +490,8 @@ public final class Sampler {
         }
         let read = current.size > offset ? importLines(db, path, from: offset) : (records: [], bytes: 0)
         records += read.records
-        if schemaReady { _ = JobStore.apply(db, records, live: live, project: projectOf) }
+        // a failure leaves the mark where it was: the next upgrade looks at these events again
+        if schemaReady { schemaReady = JobStore.apply(db, records, live: live, project: projectOf) && JobStore.markSynced(db) }
         if read.bytes > 0 || known != current.inode {
             db.setMeta("log_offset", String(offset + read.bytes))
             db.setMeta("log_inode", current.inode)
@@ -505,12 +506,18 @@ public final class Sampler {
         guard let chunk = try? fh.readToEnd(), let lastNL = chunk.lastIndex(of: 0x0A) else { return ([], 0) }
         let complete = chunk[chunk.startIndex...lastNL]
         var records: [JobRecord] = []
+        let now = Date().timeIntervalSince1970
         for line in String(decoding: complete, as: UTF8.self).split(separator: "\n") {
             let l = String(line)
             guard let g = regexGroups(#"^(\S+ \S+)\t(start|end|hook)\s+(.*)$"#, l),
-                  let tsText = g[1], let ts = logDate.date(from: tsText)?.timeIntervalSince1970,
+                  let tsText = g[1], let local = logDate.date(from: tsText)?.timeIntervalSince1970,
                   var kind = g[2], let rest = g[3] else { continue }
-            let record = JobRecord.parse(kind: kind, ts: ts, rest: rest)
+            var record = JobRecord.parse(kind: kind, ts: local, rest: rest)
+            // hook lines have no record: `at=` is read before cwd=, where a command cannot forge it
+            let at = regexGroups(#"^(?:(?! cwd=| cmd=).)*?(?<![^ ])at=(\d{1,12})(?![^ ])"#, rest)?[1].flatMap { $0 }.flatMap { Double($0) }
+            // nothing that is read now happened later than now
+            let ts = min(record?.ts ?? at ?? local, now)
+            record?.ts = ts
             let cwd: String?, cmd: String?, pid: Int?
             if kind == "hook" {
                 if let action = regexGroups(#"\baction=(\w+)"#, rest)?[1] { kind = "hook:" + action }

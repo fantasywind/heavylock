@@ -21,6 +21,8 @@
 ### Fixed
 
 - Commands such as `env CI=1 npx vitest run` are labelled by their tool.
+- Job times no longer depend on the time zone of the calling shell: `heavy.log` lines carry `at=<epoch>` (also in `heavy events --json`). A job run with another `TZ` could stop `heavy stats` for 24 hours and 7 days with a crash. Times that were stored wrong are restored from the run time where possible, otherwise the job ends where it was last sampled; lines of earlier versions only have local time, so their jobs can be off by the zone difference.
+- Jobs imported by an older version after a downgrade are no longer skipped on the next upgrade.
 
 ## 0.3.2 — 2026-12-19
 

@@ -6,6 +6,9 @@
 import Foundation
 
 /// A start or end line of heavy.log, or the row of `events` made from one.
+///
+/// The first column of the log is local time of whoever wrote it, so it is the least trusted source of `ts`: `at=`
+/// (epoch seconds) is taken first, then what the key says (the holder's start, plus `run=` for an end line).
 struct JobRecord: Equatable {
     var isStart: Bool
     var ts: Double
@@ -35,10 +38,18 @@ struct JobRecord: Equatable {
         func number(_ name: String) -> Int? { fields[name].flatMap { Int($0.prefix { $0.isNumber }) } }
         guard let pid = number("pid") else { return nil }
         var record = JobRecord(isStart: kind == "start", ts: ts, pid: pid, wait: number("wait"), run: number("run"), rc: number("rc"))
+        record.key = fields["key"].flatMap { startOfKey($0) == nil ? nil : $0 }
+        let since = record.key.flatMap(startOfKey)
+        if let at = number("at") {
+            record.ts = Double(at)
+        } else if let since, let after = record.isStart ? 0 : record.run {
+            record.ts = since + Double(after)
+        }
+        // a job does not end before it starts
+        if let since, !record.isStart { record.ts = max(record.ts, since) }
         if let cwdAt, let cmdAt, cwdAt.upperBound <= cmdAt.lowerBound { record.cwd = String(rest[cwdAt.upperBound..<cmdAt.lowerBound]) }
         // heavy redacts before it logs; lines of older versions are redacted here
         record.cmd = cmdAt.map { String(rest[$0.upperBound...]) }.map { Redactor.redact($0, cut: $0.utf8.count >= 200).text }
-        record.key = fields["key"].flatMap { startOfKey($0) == nil ? nil : $0 }
         record.session = fields["session"]
         record.sessionName = fields["session_name"].flatMap { $0.isEmpty ? nil : ($0.removingPercentEncoding ?? $0) }
         return record
@@ -52,16 +63,16 @@ struct JobRecord: Equatable {
 
 enum JobStore {
     static let schema = 2
-    /// how far before `jobs_synced_ts` events are looked at again; matching makes repeats harmless
-    private static let overlap = 60.0
     /// a task and its start line belong together when their times differ by at most this
     private static let tolerance = 10.0
 
     /// Bring the database to version 2 and derive the jobs of any `events` rows not yet synced (after an upgrade, or
     /// after a time with an older version). One transaction: on any failure nothing changes and false is returned.
-    static func upgrade(_ db: DB, live: [(pid: Int, since: Double)], project: (String) -> String) -> Bool {
+    static func upgrade(_ db: DB, live: [(pid: Int, since: Double)], project: (String) -> String,
+                        now: Double = Date().timeIntervalSince1970) -> Bool {
         guard db.exec("BEGIN IMMEDIATE") else { return false }
-        if migrate(db) && backfill(db, live: live, project: project) && db.exec("COMMIT") { return true }
+        if migrate(db) && backfill(db, live: live, project: project, now: now) && repairTimes(db, now: now) && markSynced(db)
+            && db.exec("COMMIT") { return true }
         db.exec("ROLLBACK")
         return false
     }
@@ -81,17 +92,87 @@ enum JobStore {
         """) && db.run("INSERT INTO meta(k, v) VALUES('schema', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [String(schema)])
     }
 
-    private static func backfill(_ db: DB, live: [(pid: Int, since: Double)], project: (String) -> String) -> Bool {
-        let synced = db.meta("jobs_synced_ts").flatMap { Double($0) } ?? 0
-        let rows = db.rows("SELECT ts, kind, pid, wait, run, rc, cwd, cmd FROM events WHERE kind IN ('start','end') AND ts >= ? ORDER BY ts, rowid",
-                           [max(synced - overlap, 0)])
+    private static func backfill(_ db: DB, live: [(pid: Int, since: Double)], project: (String) -> String, now: Double) -> Bool {
+        let rows = db.rows("SELECT ts, kind, pid, wait, run, rc, cwd, cmd FROM events WHERE kind IN ('start','end') AND rowid > ? ORDER BY ts, rowid",
+                           [syncedRow(db)])
+        // events the rows of `tasks` already came from: an earlier time zone mix-up would keep them from matching
+        var queued = Set<String>(), ended = Set<String>()
+        if !rows.isEmpty {
+            // an end line is what gives a row its exit code: without one, `ended` is only the sampler's last sighting
+            for r in db.rows("SELECT pid, queued_at, CASE WHEN rc IS NOT NULL THEN ended END FROM tasks") {
+                guard let pid = r[0] as? Double else { continue }
+                if let at = r[1] as? Double { queued.insert("\(pid)|\(at)") }
+                if let at = r[2] as? Double { ended.insert("\(pid)|\(at)") }
+            }
+        }
         let records = rows.compactMap { r -> JobRecord? in
             guard let ts = r[0] as? Double, let pid = r[2] as? Double else { return nil }
-            func int(_ i: Int) -> Int? { (r[i] as? Double).map(Int.init) }
-            return JobRecord(isStart: r[1] as? String == "start", ts: ts, pid: Int(pid), wait: int(3), run: int(4), rc: int(5),
+            func int(_ i: Int) -> Int? { (r[i] as? Double).map { Query.whole($0) } }
+            let isStart = r[1] as? String == "start"
+            if isStart ? int(3).map({ queued.contains("\(pid)|\(ts - Double($0))") }) ?? false : ended.contains("\(pid)|\(ts)") { return nil }
+            // a line written in a time zone ahead of the reader's cannot be later than now
+            return JobRecord(isStart: isStart, ts: min(ts, now), pid: Query.whole(pid), wait: int(3), run: int(4), rc: int(5),
                              cwd: r[6] as? String, cmd: r[7] as? String)
         }
         return apply(db, records, live: live, project: project)
+    }
+
+    /// Remember how far `events` has been turned into jobs: the last row, by its number and contents. Numbers are
+    /// used again once rows are gone, so a row that no longer matches means: look at everything.
+    static func markSynced(_ db: DB) -> Bool {
+        db.run("DELETE FROM meta WHERE k IN ('jobs_synced', 'jobs_synced_ts')")
+            && db.run("INSERT INTO meta(k, v) SELECT 'jobs_synced', rowid || '|' || ts || '|' || kind || '|' || COALESCE(pid, '') FROM events ORDER BY rowid DESC LIMIT 1")
+    }
+
+    private static func syncedRow(_ db: DB) -> Int {
+        guard let mark = db.meta("jobs_synced"), let row = mark.split(separator: "|").first.flatMap({ Int($0) }),
+              db.rows("SELECT 1 FROM events WHERE rowid = ? AND rowid || '|' || ts || '|' || kind || '|' || COALESCE(pid, '') = ?", [row, mark]).count == 1
+        else { return 0 }
+        return row
+    }
+
+    /// Once: rows that builds before `at=` filled from the local time of a caller in another time zone. What the
+    /// run time or the holder's start still tells is restored; otherwise the job ends where it was last seen.
+    private static func repairTimes(_ db: DB, now: Double) -> Bool {
+        if db.meta("times_checked") != nil { return true }
+        let keyed = "key NOT LIKE 'log-%'"
+        // what a row holds is also what its events say, see `backfill`
+        func held() -> [String: (pid: Double, queued: Double?, ended: Double?)] {
+            var out: [String: (pid: Double, queued: Double?, ended: Double?)] = [:]
+            for r in db.rows("SELECT key, pid, queued_at, CASE WHEN rc IS NOT NULL THEN ended END FROM tasks WHERE \(keyed)") {
+                if let key = r[0] as? String, let pid = r[1] as? Double { out[key] = (pid, r[2] as? Double, r[3] as? Double) }
+            }
+            return out
+        }
+        let before = held()
+        guard db.run("UPDATE tasks SET ended = started + run WHERE \(keyed) AND run > 0 AND ABS(ended - started - run) > 60"),
+              db.run("UPDATE tasks SET ended = MAX(COALESCE(last_ts, started), started), run = NULL WHERE \(keyed) AND ended > ?", [now + 60]),
+              db.run("""
+              UPDATE tasks SET ended = CASE WHEN run > 0 THEN started + run ELSE MAX(COALESCE(last_ts, started), started) END,
+                run = NULLIF(run, 0) WHERE ended < started
+              """) else { return false }
+        // queued_at came from the same wrong time: its start event still has the wait
+        var waits: [String: Double] = [:]
+        for r in db.rows("SELECT pid, ts, wait FROM events WHERE kind = 'start' AND wait IS NOT NULL") {
+            if let pid = r[0] as? Double, let ts = r[1] as? Double, let wait = r[2] as? Double { waits["\(pid)|\(ts - wait)"] = wait }
+        }
+        for r in db.rows("SELECT key, pid, started, queued_at FROM tasks WHERE \(keyed) AND queued_at IS NOT NULL") {
+            guard let key = r[0] as? String, let pid = r[1] as? Double, let started = r[2] as? Double, let queued = r[3] as? Double else { continue }
+            let wait = waits["\(pid)|\(queued)"]
+            if let wait, abs(started - queued - wait) > 60 {
+                guard db.run("UPDATE tasks SET queued_at = ? WHERE key = ?", [started - wait, key]) else { return false }
+            } else if wait == nil && queued > started + 60 {
+                guard db.run("UPDATE tasks SET queued_at = NULL WHERE key = ?", [key]) else { return false }
+            }
+        }
+        for (key, now) in held() {
+            guard let was = before[key] else { continue }
+            if let old = was.ended, let new = now.ended, old != new,
+               !db.run("UPDATE events SET ts = ? WHERE kind = 'end' AND pid = ? AND ts = ?", [new, was.pid, old]) { return false }
+            if let old = was.queued, let new = now.queued, old != new,
+               !db.run("UPDATE events SET ts = ? + wait WHERE kind = 'start' AND pid = ? AND ts - wait = ?", [new, was.pid, old]) { return false }
+        }
+        return db.run("INSERT INTO meta(k, v) VALUES('times_checked', '1')")
     }
 
     /// Put start and end records into `tasks`. Applying a record again changes nothing.
@@ -143,12 +224,9 @@ enum JobStore {
                     matcher.add(record.pid, key: key, started: started)
                 }
                 ok = db.run("UPDATE tasks SET ended=?, run=?, rc=? WHERE key=?",
-                            [record.ts, record.run ?? Int(max(record.ts - started, 0)), record.rc, key]) && ok
+                            [max(record.ts, started), record.run ?? Query.whole(max(record.ts - started, 0)), record.rc, key]) && ok
                 matcher.end(record.pid, key: key)
             }
-        }
-        if let last = records.map(\.ts).max(), last > (db.meta("jobs_synced_ts").flatMap { Double($0) } ?? 0) {
-            ok = db.run("INSERT INTO meta(k, v) VALUES('jobs_synced_ts', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [String(last)]) && ok
         }
         return ok
     }
@@ -170,7 +248,7 @@ enum JobStore {
         INSERT INTO tasks(key, pid, started, ended, run, rc, cwd, project, cmd) VALUES(?,?,?,?,?,?,'','',?)
         ON CONFLICT(key) DO UPDATE SET ended=excluded.ended, run=excluded.run, rc=excluded.rc,
           cmd=CASE WHEN COALESCE(cmd,'')='' THEN excluded.cmd ELSE cmd END
-        """, [key, record.pid, since, record.ts, record.run ?? Int(max(record.ts - since, 0)), record.rc, cmd])
+        """, [key, record.pid, since, record.ts, record.run ?? Query.whole(max(record.ts - since, 0)), record.rc, cmd])
     }
 
     /// Rows of the pids that keyless records name, kept in memory: `tasks` has no index on pid.

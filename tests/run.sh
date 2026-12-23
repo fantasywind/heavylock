@@ -719,6 +719,26 @@ printf '{"tool_input":{"command":"API_KEY=s3cr3t pnpm test"}}' | "$HEAVY" hook p
 check "the hook log line is redacted" 'grep -q "action=deny.*API_KEY=•••" "$HEAVY_HOME/heavy.log" && ! grep -q s3cr3t "$HEAVY_HOME/heavy.log"'
 unset HEAVY_AGENT_MODE HEAVY_MAX HEAVY_TEST_BUSY
 
+echo "log times"
+fresh zones
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
+before=$(date +%s)
+TZ=Pacific/Kiritimati "$HEAVY" true
+TZ=Pacific/Honolulu "$HEAVY" sleep 20 & a=$!
+waitfor '[[ -n "$(ls "$HEAVY_HOME/holders")" ]]' 50
+sleep 0.5
+kill -TERM "$a"; wait "$a" 2>/dev/null
+printf '{"tool_input":{"command":"pnpm test"}}' | TZ=UTC HEAVY_AGENT_MODE=enforce "$HEAVY" hook pre >/dev/null
+after=$(date +%s)
+# every imported line says when it was written, whatever the time zone of its first column
+stamped=0
+while IFS= read -r line; do
+  head="${line%% cwd=*}"; head="${head%% cmd=*}"
+  [[ "$head" =~ \ at=([0-9]+)\  ]] && (( BASH_REMATCH[1] >= before && BASH_REMATCH[1] <= after )) && stamped=$((stamped + 1))
+done <"$HEAVY_HOME/heavy.log"
+check "start, end and hook lines carry the epoch before cwd and cmd" '[[ $stamped == 5 ]]' "stamped=$stamped $(cat "$HEAVY_HOME/heavy.log")"
+unset HEAVY_MAX HEAVY_TEST_BUSY
+
 # the real sampler and queries, when a build of heavyd is named (HEAVY_E2E_HEAVYD=app/.build/debug/heavyd)
 if [[ -n "${HEAVY_E2E_HEAVYD:-}" ]]; then
   echo "end to end with $HEAVY_E2E_HEAVYD"

@@ -92,11 +92,11 @@ final class JobStoreTests: XCTestCase {
         ]
         XCTAssertEqual(jobs(), expected)
         XCTAssertEqual(db.meta("schema"), "2")
-        XCTAssertEqual(db.meta("jobs_synced_ts"), "5009.0")
+        XCTAssertEqual(db.meta("jobs_synced"), "8|5009.0|end|13")
         XCTAssertEqual(db.rows("SELECT session_id FROM tasks").compactMap { $0[0] }.count, 0, "old jobs have no session")
         XCTAssertFalse(columns("machine_ext").isEmpty)
 
-        XCTAssertTrue(db.run("DELETE FROM meta WHERE k='jobs_synced_ts'"))
+        XCTAssertTrue(db.run("DELETE FROM meta WHERE k='jobs_synced'"))
         XCTAssertTrue(upgrade())
         XCTAssertEqual(jobs(), expected, "looking at every event again changes nothing")
     }
@@ -142,7 +142,7 @@ final class JobStoreTests: XCTestCase {
         let end = try XCTUnwrap(JobRecord.parse(kind: "end", ts: 7101, rest: "pid=30 run=1s rc=2 key=30-7100 cmd=true key=9-9 rc=7"))
         XCTAssertEqual(start.sessionName, "a b=c")
         XCTAssertTrue(JobStore.apply(db, [start, short, end], live: [], project: project))
-        XCTAssertEqual(jobs(), ["30-7000|7000|-|6996|-|-|app|the complete command",
+        XCTAssertEqual(jobs(), ["30-7000|7000|-|6995|-|-|app|the complete command",
                                 "30-7100|7100|7101|7100|1|2|app|true key=9-9 rc=7"])
         let sessions = db.rows("SELECT session_id, session_name FROM tasks ORDER BY started").map { $0.map { $0 as? String ?? "-" } }
         XCTAssertEqual(sessions, [["abc", "a b=c"], ["", "-"]], "no session id is not the same as not recorded")

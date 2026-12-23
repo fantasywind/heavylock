@@ -42,7 +42,7 @@ struct ShowQuery {
         let status: String
         if !points.isEmpty {
             status = "ok"
-        } else if holder == nil, let row, let run = row.run ?? row.ended.map({ Int($0 - row.started) }), run < 5 {
+        } else if holder == nil, let row, let run = row.run ?? row.ended.map({ Query.whole($0 - row.started) }), run < 5 {
             status = "too_short"
         } else if holder == nil, let row, context.now - (row.ended ?? row.started) > Self.sampleKeep {
             status = "expired"
@@ -69,9 +69,9 @@ struct ShowQuery {
     /// was not running.
     private func curve(_ points: [(ts: Double, cpu: Double, rss: Double)], from: Double) -> JSON {
         let span = max(points[points.count - 1].ts - from, 0)
-        let bucket = max(5, Int((span / Double(Self.maxPoints - 1)).rounded(.up)))
+        let bucket = max(5, Query.whole((span / Double(Self.maxPoints - 1)).rounded(.up)))
         // a sample covers the seconds before its time stamp: place it by their middle
-        func slot(_ ts: Double) -> Int { min(max(Int((ts - from - 2.5) / Double(bucket)), 0), Self.maxPoints - 1) }
+        func slot(_ ts: Double) -> Int { min(max(Query.whole((ts - from - 2.5) / Double(bucket)), 0), Self.maxPoints - 1) }
         let count = slot(points[points.count - 1].ts) + 1
         var cpu = [(sum: Double, n: Int)](repeating: (0, 0), count: count)
         var rss = [Double](repeating: 0, count: count)
@@ -81,7 +81,7 @@ struct ShowQuery {
             rss[i] = max(rss[i], p.rss)
         }
         var cores: [Double?] = cpu.map { $0.n > 0 ? $0.sum / Double($0.n) / 100 : nil }
-        var memory: [Int?] = (0..<count).map { cpu[$0].n > 0 ? Int(rss[$0]) * 1024 : nil }
+        var memory: [Int?] = (0..<count).map { cpu[$0].n > 0 ? Query.whole(rss[$0] * 1024) : nil }
         for (a, b) in zip(points, points.dropFirst()) where b.ts - a.ts <= Self.jitter {
             let (first, last) = (slot(a.ts), slot(b.ts))
             for i in stride(from: first + 1, to: last, by: 1) { cores[i] = cores[first]; memory[i] = memory[first] }

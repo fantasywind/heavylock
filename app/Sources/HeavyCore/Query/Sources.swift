@@ -101,19 +101,20 @@ struct TaskRow {
     init?(_ r: [Any?]) {
         guard let key = r[0] as? String, let pid = r[1] as? Double, let started = r[2] as? Double else { return nil }
         self.key = key
-        self.pid = Int(pid)
+        self.pid = Query.whole(pid)
         self.started = started
-        ended = r[3] as? Double
+        // whatever wrote the row: no end before the start, no start before the queue
+        ended = (r[3] as? Double).map { max($0, started) }
         cwd = r[4] as? String ?? ""
         project = r[5] as? String ?? ""
         cmd = r[6] as? String ?? ""
-        samples = Int(r[7] as? Double ?? 0)
+        samples = Query.whole(r[7] as? Double ?? 0)
         peakCpu = r[8] as? Double ?? 0
         sumCpu = r[9] as? Double ?? 0
         peakRss = r[10] as? Double ?? 0
-        queuedAt = r[11] as? Double
-        run = (r[12] as? Double).map { Int($0) }
-        rc = (r[13] as? Double).map { Int($0) }
+        queuedAt = (r[11] as? Double).map { min($0, started) }
+        run = (r[12] as? Double).map { max(Query.whole($0), 0) }
+        rc = (r[13] as? Double).map { Query.whole($0) }
         session = r[14] as? String
         sessionName = r[15] as? String
         lastSample = r[16] as? Double

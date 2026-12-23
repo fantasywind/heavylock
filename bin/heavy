@@ -453,7 +453,7 @@ hook() {
     post:nudge) action=nudge ;;
   esac
   [[ -n "$action" ]] || exit 0
-  log "hook  action=$action mode=$mode cwd=$PWD cmd=$(redact_text "$cmd" | tr '\n\t' '  ' | cut -c1-200)"
+  log "hook  at=$(date +%s) action=$action mode=$mode cwd=$PWD cmd=$(redact_text "$cmd" | tr '\n\t' '  ' | cut -c1-200)"
   case "$action" in
     wrap)
       local tool_input
@@ -1076,7 +1076,7 @@ done
 
 t_start=$(date +%s)
 cmd_short="$(printf '%s' "$SAFE_CMD" | tr '\n\t' '  ' | cut -c1-200)"
-log "start pid=$me wait=$((t_start - t_enq))s holders=$((h + 1)) warm=$young cpu=$busy/$NCPU free=${free}% why=$why key=$me-$since_key session=$SESSION_ID session_name=$(encode_field "$SESSION_NAME") cwd=$PWD cmd=$cmd_short"
+log "start pid=$me at=$t_start wait=$((t_start - t_enq))s holders=$((h + 1)) warm=$young cpu=$busy/$NCPU free=${free}% why=$why key=$me-$since_key session=$SESSION_ID session_name=$(encode_field "$SESSION_NAME") cwd=$PWD cmd=$cmd_short"
 # run the child in the background so INT/TERM can be forwarded immediately; <&0 keeps stdin
 HEAVY_LOCK_HELD=1 "$@" <&0 &
 child=$!
@@ -1096,9 +1096,10 @@ if (( STUCK_SECS > 0 )); then
   ) >/dev/null 2>&1 </dev/null &
   watcher=$!
 fi
-trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=130(INT) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 130' INT
-trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=143(TERM) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 143' TERM
+trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me at=$(date +%s) rc=130(INT) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 130' INT
+trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; log "end   pid=$me at=$(date +%s) rc=143(TERM) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 143' TERM
 wait "$child"
 rc=$?
-log "end   pid=$me run=$(( $(date +%s) - t_start ))s rc=$rc key=$me-$since_key cmd=$cmd_short"
+t_end=$(date +%s)
+log "end   pid=$me at=$t_end run=$(( t_end - t_start ))s rc=$rc key=$me-$since_key cmd=$cmd_short"
 exit "$rc"

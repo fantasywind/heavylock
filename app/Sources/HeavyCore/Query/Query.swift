@@ -68,6 +68,9 @@ public struct QueryContext {
 public enum Query {
     static let schema = 1
 
+    /// `Int(_:)` traps on values a damaged or very old row can hold.
+    static func whole(_ v: Double) -> Int { v.isFinite ? Int(min(max(v, -1e15), 1e15)) : 0 }
+
     /// The JSON to print and the exit status of `heavyd query <arguments>`.
     public static func run(_ arguments: [String], _ context: QueryContext) -> (output: String, status: Int32) {
         do {
