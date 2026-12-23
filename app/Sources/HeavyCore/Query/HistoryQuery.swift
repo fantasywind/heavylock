@@ -54,7 +54,10 @@ struct HistoryQuery {
         }
         if let project = options["--project"] {
             // worktrees belong to their repository
-            add("(redacted(project, 0) = ? OR redacted(project, 0) LIKE ? ESCAPE '\\')", [project, Self.escapeLike(project) + " (%)"])
+            let shown = "(redacted(project, 0) = ? OR redacted(project, 0) LIKE ? ESCAPE '\\')"
+            let values = [project, Self.escapeLike(project) + " (%)"]
+            if project.contains("•") { add(shown, values) }
+            else { add("(project = ? OR project LIKE ? ESCAPE '\\') AND " + shown, values + values) }
         }
         switch options["--session"] {
         case nil: break

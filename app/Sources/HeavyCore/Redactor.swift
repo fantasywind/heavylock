@@ -10,7 +10,7 @@ public enum Redactor {
     private static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
 
     /// what a text has to contain for any rule to apply: most commands skip the rules entirely
-    private static let hint = regex("(?i)token|pass|pwd|secret|credential|cookie|auth|key|dsn|database|://|bearer|basic|sig=|gh[pousr]_|github_pat|sk-|xox|akia|aiza|npm_|glpat|eyj|-----begin")
+    private static let hint = regex(#"(?i)token|secret|passw|passphrase|credential|cookie|auth|signature|api[-_]?key|access[-_]?key|private[-_]?key|database[-_]?url|dsn|[_-](?:key|pwd|pass)|(?:key|sig|pwd)=|://[^/\n]*@|bearer|basic|gh[pousr]_|github_pat|sk-[A-Za-z0-9_-]{8}|xox[a-z]-|akia|aiza|npm_[A-Za-z0-9]{16}|glpat-|eyj|-----begin"#)
 
     // names that only look secret, and endings that say the value is a path or a setting about one
     private static let harmlessPrefix = regex("(?i)^no[-_]|[-_](?:file|path|dir|type|method|mode|provider|stdin|limit|count|ttl|timeout|length|sock)$")
@@ -104,7 +104,7 @@ public enum Redactor {
 
     /// For a command whose quoting is lost. `cut`: the text was truncated before it got here.
     public static func redact(_ text: String, cut: Bool = false) -> (text: String, redacted: Bool) {
-        guard matches(hint, text) else { return (text, false) }
+        guard matches(hint, text) || cut && (matches(cutUserInfo, text) || matches(cutKnown, text)) else { return (text, false) }
         var out = flat(text)
         if cut {
             out = replace(cutUserInfo, out, "$1\(mark)")

@@ -5,6 +5,8 @@ import Foundation
 import SQLite3
 
 final class ReadDB {
+    private final class Memo { var texts: [[String: String]] = [[:], [:]] }
+    private let shown = Memo()
     private var h: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -14,11 +16,15 @@ final class ReadDB {
         guard code == SQLITE_OK else { throw Self.error(code) }
         sqlite3_busy_timeout(h, 500)
         // redacted(text, cut): the text as it is shown, so a filter cannot tell what is hidden
-        sqlite3_create_function(h, "redacted", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, values in
+        sqlite3_create_function(h, "redacted", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, Unmanaged.passUnretained(shown).toOpaque(), { context, _, values in
             guard let values, let bytes = sqlite3_value_text(values[0]) else { return sqlite3_result_null(context) }
             let text = String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(values[0]))), as: UTF8.self)
                 .replacingOccurrences(of: "\n", with: " ")
-            let shown = Redactor.redact(text, cut: sqlite3_value_int(values[1]) != 0).text
+            let cut = sqlite3_value_int(values[1]) != 0
+            // the same commands come back again and again, and the matches are counted and listed separately
+            let memo = Unmanaged<Memo>.fromOpaque(sqlite3_user_data(context)).takeUnretainedValue()
+            let shown = memo.texts[cut ? 1 : 0][text] ?? Redactor.redact(text, cut: cut).text
+            memo.texts[cut ? 1 : 0][text] = shown
             sqlite3_result_text(context, shown, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
         }, nil, nil)
         _ = try rows("PRAGMA query_only=1")
