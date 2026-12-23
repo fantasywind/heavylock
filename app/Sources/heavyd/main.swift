@@ -3,6 +3,7 @@
 //   heavyd              sample until terminated; the state directory follows HEAVY_HOME / the config file
 //   heavyd --once       take two samples one second apart, publish, exit (used by tests)
 //   heavyd --version
+//   heavyd query …      read-only commands behind `heavy stats | history | show` (HeavyCore/Query)
 // SPDX-License-Identifier: MIT
 import Darwin
 import Dispatch
@@ -10,8 +11,14 @@ import Foundation
 import HeavyCore
 import HeavyIPC
 
-let heavydVersion = "0.3.2"
+let heavydVersion = "0.4.0"
 let args = CommandLine.arguments
+// first of all: a query builds no sampler, takes no lock and opens no socket
+if args.count > 1 && args[1] == "query" {
+    let answer = Query.run(Array(args.dropFirst(2)), QueryContext(version: heavydVersion))
+    print(answer.output)
+    exit(answer.status)
+}
 if args.contains("--version") { print("heavyd \(heavydVersion)"); exit(0) }
 
 let sampler = Sampler()

@@ -268,44 +268,13 @@ public final class Sampler {
 
     private var projectCache: [String: String] = [:]
 
-    /// Claude Code background jobs run in ~/.claude/jobs/<id>; their state.json carries a readable name.
-    private func jobName(_ id: String) -> String? {
-        guard let data = FileManager.default.contents(atPath: home + "/.claude/jobs/\(id)/state.json"),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let name = obj["name"] as? String, !name.isEmpty else { return nil }
-        return name
-    }
-
     /// Project label for a working directory: the git repository name (plus worktree), a Claude Code job name,
     /// or the folder name.
     public func projectOf(_ cwd: String) -> String {
         if let cached = projectCache[cwd] { return cached }
-        let name = resolveProject(cwd)
+        let name = ProjectLabel.resolve(cwd)
         projectCache[cwd] = name
         return name
-    }
-
-    private func resolveProject(_ cwd: String) -> String {
-        if let g = regexGroups(#"/\.claude/jobs/([0-9a-f]+)"#, cwd), let id = g[1], let name = jobName(id) { return name }
-        let fm = FileManager.default
-        var dir = cwd
-        while dir.count > 1 {
-            let dotGit = dir + "/.git"
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: dotGit, isDirectory: &isDir) {
-                let repo = (dir as NSString).lastPathComponent
-                if isDir.boolValue { return repo }
-                // worktree: .git is a file "gitdir: <main>/.git/worktrees/<name>"
-                if let text = try? String(contentsOfFile: dotGit, encoding: .utf8),
-                   let g = regexGroups(#"gitdir:\s*(.+)/\.git/worktrees/([^/\s]+)"#, text), let main = g[1], let wt = g[2] {
-                    return "\((main as NSString).lastPathComponent) (\(wt.prefix(14)))"
-                }
-                return repo
-            }
-            dir = (dir as NSString).deletingLastPathComponent
-        }
-        let leaf = (cwd as NSString).lastPathComponent
-        return leaf.isEmpty ? cwd : leaf
     }
 
     /// Forget the previous sample, for when sampling resumes after another process took over.
@@ -446,6 +415,7 @@ public final class Sampler {
             // until it succeeds, this process writes what version 1 did
             schemaReady = JobStore.upgrade(db, live: jobs, project: projectOf)
             if !schemaReady { schemaRetryAt = now + 60 }
+            restrictPermissions()
         }
         db.exec("BEGIN")
         let live = Set(wip.map(\.key))
@@ -475,6 +445,11 @@ public final class Sampler {
         cleanup(db, now)
         db.exec("COMMIT")
         refreshCache(db, now, liveKeys: Array(live))
+    }
+
+    /// The history holds command lines: readable by the owner only, whatever created the files.
+    private func restrictPermissions() {
+        for file in ["/stats.db", "/stats.db-wal", "/stats.db-shm", "/heavy.log", "/heavy.log.1"] { chmod(state + file, 0o600) }
     }
 
     private lazy var logDate: DateFormatter = {

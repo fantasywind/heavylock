@@ -1,0 +1,57 @@
+// stats.db opened for reading only: nothing is created or upgraded, and a failed statement is an error rather than
+// an empty result.
+// SPDX-License-Identifier: MIT
+import Foundation
+import SQLite3
+
+final class ReadDB {
+    private var h: OpaquePointer?
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    init(_ path: String) throws {
+        guard FileManager.default.fileExists(atPath: path) else { throw QueryError.noData }
+        let code = sqlite3_open_v2(path, &h, SQLITE_OPEN_READONLY, nil)
+        guard code == SQLITE_OK else { throw Self.error(code) }
+        sqlite3_busy_timeout(h, 500)
+        _ = try rows("PRAGMA query_only=1")
+        let version = try rows("SELECT v FROM meta WHERE k='schema'").first?.first as? String
+        guard (version.flatMap { Int($0) } ?? 0) >= JobStore.schema else { throw QueryError.outdatedDatabase }
+    }
+
+    deinit { sqlite3_close(h) }
+
+    private static func error(_ code: Int32) -> QueryError {
+        code & 0xff == SQLITE_BUSY || code & 0xff == SQLITE_LOCKED ? .busy : .unreadable
+    }
+
+    /// numeric columns as Double, text as String, NULL as nil
+    func rows(_ sql: String, _ args: [Any?] = []) throws -> [[Any?]] {
+        var st: OpaquePointer?
+        var code = sqlite3_prepare_v2(h, sql, -1, &st, nil)
+        guard code == SQLITE_OK else { throw Self.error(code) }
+        defer { sqlite3_finalize(st) }
+        for (i, a) in args.enumerated() {
+            let idx = Int32(i + 1)
+            switch a {
+            case let v as Double: sqlite3_bind_double(st, idx, v)
+            case let v as Int: sqlite3_bind_int64(st, idx, Int64(v))
+            case let v as String: sqlite3_bind_text(st, idx, v, -1, Self.transient)
+            default: sqlite3_bind_null(st, idx)
+            }
+        }
+        var out: [[Any?]] = []
+        let columns = sqlite3_column_count(st)
+        while true {
+            code = sqlite3_step(st)
+            if code == SQLITE_DONE { return out }
+            guard code == SQLITE_ROW else { throw Self.error(code) }
+            out.append((0..<columns).map { c -> Any? in
+                switch sqlite3_column_type(st, c) {
+                case SQLITE_INTEGER, SQLITE_FLOAT: return sqlite3_column_double(st, c)
+                case SQLITE_TEXT: return String(decoding: UnsafeBufferPointer(start: sqlite3_column_text(st, c), count: Int(sqlite3_column_bytes(st, c))), as: UTF8.self)
+                default: return nil
+                }
+            })
+        }
+    }
+}

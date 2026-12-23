@@ -25,7 +25,7 @@ public enum DaemonLink {
     public static func samplerLockPath(_ state: String) -> String { state + "/sampler.lock" }
     public static func lockPath(_ state: String) -> String { state + "/heavyd.lock" }
 
-    static func processAlive(_ pid: Int32) -> Bool { pid > 0 && (kill(pid, 0) == 0 || errno == EPERM) }
+    public static func processAlive(_ pid: Int32) -> Bool { pid > 0 && (kill(pid, 0) == 0 || errno == EPERM) }
 
     public static func publish(state: String, snapshot: Snapshot, pid: Int32 = getpid(), version: String) throws {
         try FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
