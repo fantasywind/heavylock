@@ -224,8 +224,6 @@ argv	true␟tool␟--key-file␟/etc/k	true tool --key-file /etc/k
 flat	tool --key-file /etc/k	tool --key-file /etc/k
 argv	true␟tool␟--public-key␟abc	true tool --public-key abc
 flat	tool --public-key abc	tool --public-key abc
-argv	true␟tool␟--primary-key␟id	true tool --primary-key id
-flat	tool --primary-key id	tool --primary-key id
 argv	true␟tool␟--sort-key␟date	true tool --sort-key date
 flat	tool --sort-key date	tool --sort-key date
 argv	true␟tool␟--sortKey␟date	true tool --sortKey date
@@ -378,3 +376,124 @@ argv	true␟x␟dop_v1_abc123␟y	true x ••• y
 flat	x dop_v1_abc123 y	x ••• y
 argv	true␟python␟hf_hub.py␟SG.md	true python hf_hub.py SG.md
 flat	python hf_hub.py SG.md	python hf_hub.py SG.md
+argv	true␟make␟ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=s3cr3t	true make ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=•••
+flat	make ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=s3cr3t	make ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=•••
+argv	true␟cmake␟-DACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=s3cr3t	true cmake -DACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=•••
+flat	cmake -DACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=s3cr3t	cmake -DACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=•••
+argv	true␟make␟COSMOS_PRIMARY_KEY=s3cr3t	true make COSMOS_PRIMARY_KEY=•••
+flat	make COSMOS_PRIMARY_KEY=s3cr3t	make COSMOS_PRIMARY_KEY=•••
+argv	true␟cmake␟-DCOSMOS_PRIMARY_KEY=s3cr3t	true cmake -DCOSMOS_PRIMARY_KEY=•••
+flat	cmake -DCOSMOS_PRIMARY_KEY=s3cr3t	cmake -DCOSMOS_PRIMARY_KEY=•••
+argv	true␟make␟COOKIE_HASH_KEY=s3cr3t	true make COOKIE_HASH_KEY=•••
+flat	make COOKIE_HASH_KEY=s3cr3t	make COOKIE_HASH_KEY=•••
+argv	true␟cmake␟-DCOOKIE_HASH_KEY=s3cr3t	true cmake -DCOOKIE_HASH_KEY=•••
+flat	cmake -DCOOKIE_HASH_KEY=s3cr3t	cmake -DCOOKIE_HASH_KEY=•••
+argv	true␟make␟CACHE_KEY=s3cr3t	true make CACHE_KEY=•••
+flat	make CACHE_KEY=s3cr3t	make CACHE_KEY=•••
+argv	true␟cmake␟-DCACHE_KEY=s3cr3t	true cmake -DCACHE_KEY=•••
+flat	cmake -DCACHE_KEY=s3cr3t	cmake -DCACHE_KEY=•••
+argv	true␟make␟SECRET_SORT_KEY=s3cr3t	true make SECRET_SORT_KEY=•••
+flat	make SECRET_SORT_KEY=s3cr3t	make SECRET_SORT_KEY=•••
+argv	true␟cmake␟-DSECRET_SORT_KEY=s3cr3t	true cmake -DSECRET_SORT_KEY=•••
+flat	cmake -DSECRET_SORT_KEY=s3cr3t	cmake -DSECRET_SORT_KEY=•••
+argv	true␟make␟PUBLIC_KEY=s3cr3t	true make PUBLIC_KEY=•••
+flat	make PUBLIC_KEY=s3cr3t	make PUBLIC_KEY=•••
+argv	true␟cmake␟-DPUBLIC_KEY=s3cr3t	true cmake -DPUBLIC_KEY=•••
+flat	cmake -DPUBLIC_KEY=s3cr3t	cmake -DPUBLIC_KEY=•••
+argv	true␟make␟ASK_PASSWORD=s3cr3t	true make ASK_PASSWORD=•••
+flat	make ASK_PASSWORD=s3cr3t	make ASK_PASSWORD=•••
+argv	true␟cmake␟-DASK_PASSWORD=s3cr3t	true cmake -DASK_PASSWORD=•••
+flat	cmake -DASK_PASSWORD=s3cr3t	cmake -DASK_PASSWORD=•••
+argv	true␟tool␟--cookie-hash-key␟s3cr3t	true tool --cookie-hash-key •••
+flat	tool --cookie-hash-key s3cr3t	tool --cookie-hash-key •••
+argv	true␟tool␟--cookie-hash-key=s3cr3t	true tool --cookie-hash-key=•••
+flat	tool --cookie-hash-key=s3cr3t	tool --cookie-hash-key=•••
+argv	true␟tool␟--api-cache-key␟s3cr3t	true tool --api-cache-key •••
+flat	tool --api-cache-key s3cr3t	tool --api-cache-key •••
+argv	true␟tool␟--api-cache-key=s3cr3t	true tool --api-cache-key=•••
+flat	tool --api-cache-key=s3cr3t	tool --api-cache-key=•••
+argv	true␟tool␟--encryption-public-key␟s3cr3t	true tool --encryption-public-key •••
+flat	tool --encryption-public-key s3cr3t	tool --encryption-public-key •••
+argv	true␟tool␟--encryption-public-key=s3cr3t	true tool --encryption-public-key=•••
+flat	tool --encryption-public-key=s3cr3t	tool --encryption-public-key=•••
+argv	true␟tool␟--signingPublicKey␟s3cr3t	true tool --signingPublicKey •••
+flat	tool --signingPublicKey s3cr3t	tool --signingPublicKey •••
+argv	true␟tool␟--signingPublicKey=s3cr3t	true tool --signingPublicKey=•••
+flat	tool --signingPublicKey=s3cr3t	tool --signingPublicKey=•••
+argv	true␟tool␟--secret-sort-key␟s3cr3t	true tool --secret-sort-key •••
+flat	tool --secret-sort-key s3cr3t	tool --secret-sort-key •••
+argv	true␟tool␟--secret-sort-key=s3cr3t	true tool --secret-sort-key=•••
+flat	tool --secret-sort-key=s3cr3t	tool --secret-sort-key=•••
+argv	true␟tool␟--primary-key␟s3cr3t	true tool --primary-key •••
+flat	tool --primary-key s3cr3t	tool --primary-key •••
+argv	true␟tool␟--primary-key=s3cr3t	true tool --primary-key=•••
+flat	tool --primary-key=s3cr3t	tool --primary-key=•••
+argv	true␟tool␟--hash-key␟s3cr3t	true tool --hash-key •••
+flat	tool --hash-key s3cr3t	tool --hash-key •••
+argv	true␟tool␟--hash-key=s3cr3t	true tool --hash-key=•••
+flat	tool --hash-key=s3cr3t	tool --hash-key=•••
+argv	true␟tool␟--group-key␟s3cr3t	true tool --group-key •••
+flat	tool --group-key s3cr3t	tool --group-key •••
+argv	true␟tool␟--group-key=s3cr3t	true tool --group-key=•••
+flat	tool --group-key=s3cr3t	tool --group-key=•••
+argv	true␟tool␟--clone-pass␟s3cr3t	true tool --clone-pass •••
+flat	tool --clone-pass s3cr3t	tool --clone-pass •••
+argv	true␟tool␟--clone-pass=s3cr3t	true tool --clone-pass=•••
+flat	tool --clone-pass=s3cr3t	tool --clone-pass=•••
+argv	true␟tool␟--phone-pass␟s3cr3t	true tool --phone-pass •••
+flat	tool --phone-pass s3cr3t	tool --phone-pass •••
+argv	true␟tool␟--phone-pass=s3cr3t	true tool --phone-pass=•••
+flat	tool --phone-pass=s3cr3t	tool --phone-pass=•••
+argv	true␟tool␟--cache-key=v1	true tool --cache-key=v1
+flat	tool --cache-key=v1	tool --cache-key=v1
+argv	true␟tool␟--sort-key=date	true tool --sort-key=date
+flat	tool --sort-key=date	tool --sort-key=date
+argv	true␟tool␟--user-cache-key␟v1	true tool --user-cache-key v1
+flat	tool --user-cache-key v1	tool --user-cache-key v1
+argv	true␟tool␟--two-pass=x	true tool --two-pass=x
+flat	tool --two-pass=x	tool --two-pass=x
+argv	true␟tool␟--multi-pass␟in	true tool --multi-pass in
+flat	tool --multi-pass in	tool --multi-pass in
+argv	true␟curl␟-d␟{"cookie_hash_key":"s3cr3t","sort_key":"a"}	true curl -d {"cookie_hash_key":"•••","sort_key":"a"}
+argv	true␟vault␟login␟-method␟x␟s3cr3t	true vault login -method ••• •••
+flat	vault login -method x s3cr3t	vault login -method ••• •••
+argv	true␟vault␟login␟-address␟https://v:8200␟s3cr3t	true vault login -address ••• •••
+flat	vault login -address https://v:8200 s3cr3t	vault login -address ••• •••
+argv	true␟vault␟-namespace␟ns␟login␟s3cr3t	true vault -namespace ns login •••
+flat	vault -namespace ns login s3cr3t	vault -namespace ns login •••
+argv	true␟vault␟login␟-no-print␟s3cr3t␟-format␟json	true vault login -no-print ••• -format •••
+flat	vault login -no-print s3cr3t -format json	vault login -no-print ••• -format •••
+flat	vault login s3cr3t && vault read secret/x	vault login ••• && vault read secret/x
+flat	vault login s3cr3t | tee log	vault login ••• | tee log
+argv	true␟vault␟kv␟get␟secret/login/x	true vault kv get secret/login/x
+flat	vault kv get secret/login/x	vault kv get secret/login/x
+argv	true␟x␟hvs.CAES_ab-1␟y	true x ••• y
+flat	x hvs.CAES_ab-1 y	x ••• y
+argv	true␟x␟hvb.AAAAAQ␟y	true x ••• y
+flat	x hvb.AAAAAQ y	x ••• y
+argv	true␟x␟hvr.AAAAAQ␟y	true x ••• y
+flat	x hvr.AAAAAQ y	x ••• y
+argv	true␟aws␟configure␟set␟--profile␟dev␟aws_secret_access_key␟s3cr3t	true aws configure set --profile dev aws_secret_access_key •••
+flat	aws configure set --profile dev aws_secret_access_key s3cr3t	aws configure set --profile dev aws_secret_access_key •••
+argv	true␟aws␟configure␟--profile␟dev␟set␟aws_session_token␟s3cr3t	true aws configure --profile dev set aws_session_token •••
+flat	aws configure --profile dev set aws_session_token s3cr3t	aws configure --profile dev set aws_session_token •••
+argv	true␟aws␟configure␟set␟aws_secret_access_key␟--profile␟dev␟s3cr3t	true aws configure set aws_secret_access_key --profile ••• •••
+flat	aws configure set aws_secret_access_key --profile dev s3cr3t	aws configure set aws_secret_access_key --profile ••• •••
+argv	true␟npm␟config␟set␟--location␟user␟//r.example/:_authToken␟s3cr3t	true npm config set --location user //r.example/:_authToken •••
+flat	npm config set --location user //r.example/:_authToken s3cr3t	npm config set --location user //r.example/:_authToken •••
+argv	true␟npm␟set␟//r.example/:_authToken␟s3cr3t==	true npm set //r.example/:_authToken •••
+flat	npm set //r.example/:_authToken s3cr3t==	npm set //r.example/:_authToken •••
+argv	true␟yarn␟config␟set␟npmAuthToken␟s3cr3t	true yarn config set npmAuthToken •••
+flat	yarn config set npmAuthToken s3cr3t	yarn config set npmAuthToken •••
+argv	true␟curl␟https://h/vault␟-u␟me:s3cr3t	true curl https://h/vault -u •••
+flat	curl https://h/vault -u me:s3cr3t	curl https://h/vault -u •••
+argv	true␟curl␟-K␟config␟-u␟me:s3cr3t␟u	true curl -K config -u ••• u
+flat	curl -K config -u me:s3cr3t u	curl -K config -u ••• u
+argv	true␟curl␟-o␟/tmp/mysql␟-b␟sid=s3cr3t␟u	true curl -o /tmp/mysql -b ••• u
+flat	curl -o /tmp/mysql -b sid=s3cr3t u	curl -o /tmp/mysql -b ••• u
+argv	true␟redis-cli␟-h␟vault␟-n␟1␟-a␟s3cr3t␟ping	true redis-cli -h vault -n 1 -a ••• ping
+flat	redis-cli -h vault -n 1 -a s3cr3t ping	redis-cli -h vault -n 1 -a ••• ping
+argv	true␟mysql␟-h␟config␟-u␟root␟-ps3cr3t␟db	true mysql -h config -u root -p••• db
+flat	mysql -h config -u root -ps3cr3t db	mysql -h config -u root -p••• db
+argv	true␟sshpass␟-P␟assword␟-v␟-p␟s3cr3t␟ssh␟host	true sshpass -P assword -v -p ••• ssh host
+flat	sshpass -P assword -v -p s3cr3t ssh host	sshpass -P assword -v -p ••• ssh host

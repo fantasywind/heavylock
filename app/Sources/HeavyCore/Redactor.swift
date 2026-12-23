@@ -10,11 +10,16 @@ public enum Redactor {
     private static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
 
     /// what a text has to contain for any rule to apply: most commands skip the rules entirely
-    private static let hint = regex(#"(?i)token|secret|pass|pwd|credential|cookie|auth|signature|key|sig=|dsn|database|://|bearer|basic|gh[pousr]_|github_pat|sk-[A-Za-z0-9_-]{8}|sk_|rk_|whsec_|hf_|ya29|sg\.|dop_v1|xox[a-z]-|akia|aiza|npm_[A-Za-z0-9]{16}|glpat-|eyj|-----begin|curl|mysql|mariadb|redis-cli|vault"#)
+    private static let hint = regex(#"(?i)token|secret|pass|pwd|credential|cookie|auth|signature|key|sig=|dsn|database|://|bearer|basic|gh[pousr]_|github_pat|sk-[A-Za-z0-9_-]{8}|sk_|rk_|whsec_|hf_|ya29|sg\.|dop_v1|hv[sbr]\.|xox[a-z]-|akia|aiza|npm_[A-Za-z0-9]{16}|glpat-|eyj|-----begin|curl|mysql|mariadb|redis-cli|vault"#)
 
     // names that only look secret, and endings that say the value is a path or a setting about one
-    private static let harmlessPrefix = regex("(?i)^(?:no|ask)[-_]|[-_](?:file|path|dir|type|method|mode|provider|stdin|limit|count|ttl|timeout|length|sock)$")
-    private static let harmlessNames = regex("(?i)(?:cache|sort|primary|foreign|partition|public|routing|group|row|hash|range|unique|index|shard|idempotency|map|object|order|dedup|project)[-_]?keys?$|(?:one|two|single|multi|first|second)[-_]?pass$")
+    private static let harmlessPrefix = regex("(?i)^no[-_]|[-_](?:file|path|dir|type|method|mode|provider|stdin|limit|count|ttl|timeout|length|sock)$")
+    // Endings that name something else than a secret. Only for options and JSON fields: a variable is hidden. When
+    // in doubt a name is left out (PRIMARY_KEY and HASH_KEY are secrets somewhere).
+    private static let harmlessEndings = regex("(?i)(?:^|[-_.])(?:(?:cache|sort|foreign|partition|public|routing|row|range|unique|index|shard|idempotency|object|dedup|project)[-_]?keys?|(?:one|two|single|multi|first|second)[-_]?pass)$")
+    private static let askPrefix = regex("(?i)^ask[-_]")
+    /// what makes the rest of such a name secret after all, besides the secret words
+    private static let secretKinds = regex("(?i)(?:^|[-_.])(?:api|access|private|master|signing|encrypt|encryption|hmac)(?:$|[-_.])|encryption|signing")
     private static let harmlessWords = regex("(?i)(?:max|min|num|total|thinking|budget|output|input|prompt|completion)[-_]?tokens|tokenizers?|author(?!iz)")
     private static let secretWords = regex("(?i)token|secret|passw(?:or)?d|passphrase|credential|cookie|api[-_]?key|access[-_]?key|private[-_]?key|auth|database[-_]?url|dsn|(?:^|[-_.])(?:key|pass|pwd)$")
     /// signingKey, dbPass
@@ -29,7 +34,16 @@ public enum Redactor {
 
     /// Whether the value of the option or variable `name` is a secret.
     static func isSecret(_ name: String, variable: Bool) -> Bool {
-        if matches(harmlessPrefix, name) || matches(harmlessNames, name) { return false }
+        if matches(harmlessPrefix, name) { return false }
+        if !variable {
+            if matches(askPrefix, name) { return false }
+            // the harmless ending goes, what is left of the name still counts
+            let range = NSRange(name.startIndex..., in: name)
+            if let ending = harmlessEndings.firstMatch(in: name, range: range) {
+                let left = (name as NSString).substring(to: ending.range.location)
+                return matches(secretWords, left) || matches(secretKinds, left)
+            }
+        }
         let rest = harmlessWords.stringByReplacingMatches(in: name, range: NSRange(name.startIndex..., in: name), withTemplate: "")
         return matches(secretWords, rest) || matches(camelEndings, name) || (variable && matches(variableEndings, name))
     }
@@ -57,14 +71,13 @@ public enum Redactor {
     private static let singleDashNames = "-(?:password|passwd|passphrase|token|secret)|--?(?:src|dest)?(?:store|key)pass"
     private static let singleDash = regex("(?<![A-Za-z0-9_-])(\(singleDashNames))[ \\t]+")
     private static let passSpec = regex(#"(?<![A-Za-z0-9_-])--?pass(?:in|out)?[ \t]+["']?pass:"#)
-    private static let settingNames = "[^ \\t\\n]*(?:secret_access_key|session_token|_authToken|_auth|_password)"
-    private static let setting = regex("(?<![A-Za-z0-9_-])config(?:ure)?[ \\t]+set[ \\t]+\(settingNames)[ \\t]+")
+    private static let settingNames = "[^ \\t\\n]*(?:secret_access_key|session_token|_authToken|_auth|_password|AuthToken|AuthIdent)"
     private static let assignment = regex(#"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_.-]*)="#)
-    private static let known = regex(#"\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}|[sr]k_(?:live|test)_[A-Za-z0-9]+|whsec_[A-Za-z0-9+/=]+|hf_[A-Za-z0-9]{16,}|ya29\.[A-Za-z0-9_-]+|SG\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]+|dop_v1_[A-Za-z0-9]+|xox[a-z]-[A-Za-z0-9-]+|AKIA[0-9A-Z]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,2})"#)
+    private static let known = regex(#"\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}|[sr]k_(?:live|test)_[A-Za-z0-9]+|whsec_[A-Za-z0-9+/=]+|hf_[A-Za-z0-9]{16,}|ya29\.[A-Za-z0-9_-]+|SG\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]+|dop_v1_[A-Za-z0-9]+|hv[sbr]\.[A-Za-z0-9_-]{4,}|xox[a-z]-[A-Za-z0-9-]+|AKIA[0-9A-Z]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,2})"#)
 
     /// only for commands that were already cut short: the cut may have removed what the rules above look for
     private static let cutUserInfo = regex("([A-Za-z][A-Za-z0-9+.-]*://)[^/\\s:@\"']+:(?![0-9]+$)[^/\\s@\"']+$")
-    private static let cutKnown = regex(#"\b(?:sk-|[sr]k_(?:live|test)_|whsec_|hf_|ya29\.|SG\.|dop_v1_|AKIA|AIza|npm_)[A-Za-z0-9_.-]+$"#)
+    private static let cutKnown = regex(#"\b(?:sk-|[sr]k_(?:live|test)_|whsec_|hf_|ya29\.|SG\.|dop_v1_|hv[sbr]\.|AKIA|AIza|npm_)[A-Za-z0-9_.-]+$"#)
 
     // what follows a name whose value is secret
     private static let done = regex("^\(mark)(?=$|[\\s\"'&#,\\\\])")
@@ -82,6 +95,8 @@ public enum Redactor {
     /// Flags that carry a secret only for one tool, looked for from its name to the end of that command.
     private struct ToolRule {
         let tool: NSRegularExpression
+        /// look only behind the first match of this
+        var after: NSRegularExpression? = nil
         let flag: NSRegularExpression
         /// what the value has to look like
         var value: NSRegularExpression? = nil
@@ -96,7 +111,12 @@ public enum Redactor {
         ToolRule(tool: toolName("mysql[a-z]*|mariadb[a-z-]*"), flag: regex(#"(?<=[ \t])-p(?=[^ \t])"#)),
         ToolRule(tool: toolName("sshpass"), flag: regex(#"(?<=[ \t])-p[ \t]*"#), once: true),
         ToolRule(tool: toolName("redis-cli"), flag: regex(#"(?<=[ \t])-a[ \t]+"#)),
-        ToolRule(tool: toolName("vault"), flag: regex(#"^[ \t]+login(?:[ \t]+-[^ \t\n]+)*[ \t]+(?=[^- \t\n][^= \t\n]*(?:[ \t\n]|$))"#), once: true),
+        // which positional argument is the secret depends on which flags take a value: all of them go
+        ToolRule(tool: toolName("vault"), after: regex(#"(?<=[ \t])login(?=[ \t])"#),
+                 flag: regex(#"(?<=[ \t])(?=[^- \t\n][^= \t\n]*(?:[ \t\n]|$))"#)),
+        ToolRule(tool: toolName("config|configure|npm|pnpm|yarn|aws"),
+                 after: regex("(?<=[ \\t])set[ \\t]+(?:[^\\n]*?[ \\t])??\(settingNames)(?=[ \\t])"),
+                 flag: regex(#"(?<=[ \t])(?=[^- \t\n])"#)),
     ]
     private static let commandEnd = regex(#"[ \t](?:&&|\|\|?|;)[ \t]|\n"#)
 
@@ -109,13 +129,19 @@ public enum Redactor {
             if start < copied { continue }
             let tail = NSRange(location: start, length: source.length - start)
             let end = commandEnd.firstMatch(in: text, range: tail)?.range.location ?? source.length
-            let segment = source.substring(with: NSRange(location: start, length: end - start))
+            var from = start
+            if let after = rule.after {
+                guard let found = after.firstMatch(in: text, options: .withTransparentBounds,
+                                                   range: NSRange(location: start, length: end - start))?.range else { continue }
+                from = found.location + found.length
+            }
+            let segment = source.substring(with: NSRange(location: from, length: end - from))
             let hidden = hideValues(segment, after: rule.flag, limit: rule.once ? 1 : Int.max) { match, part in
                 let value = part.substring(from: match.range.location + match.range.length)
                 if let wanted = rule.value, !matches(wanted, value) { return nil }
                 return oneWord
             }
-            out += source.substring(with: NSRange(location: copied, length: start - copied)) + hidden
+            out += source.substring(with: NSRange(location: copied, length: from - copied)) + hidden
             copied = end
         }
         return out + source.substring(from: copied)
@@ -180,12 +206,14 @@ public enum Redactor {
             }
         }
         out = hideValues(out, after: passSpec) { _, _ in oneWord }
-        out = hideValues(out, after: setting) { _, _ in oneWord }
         for rule in toolRules { out = hideToolValues(out, rule) }
         out = hideValues(out, after: assignment) { match, source in
             let name = source.substring(with: match.range(at: 1))
             let value = source.substring(from: match.range.location + match.range.length)
-            return isSecret(name, variable: true) && !isDirectory(name, value) ? toNextOption : nil
+            // "--name=value" is an option; "-DNAME=value" defines a variable
+            let at = match.range.location
+            let option = at >= 2 && source.substring(with: NSRange(location: at - 2, length: 2)) == "--"
+            return isSecret(name, variable: !option) && !isDirectory(name, value) ? toNextOption : nil
         }
         return replace(known, out, mark)
     }
@@ -234,13 +262,13 @@ public enum Redactor {
     /// For a command whose arguments are still apart: exactly the secret argument goes. Returns them joined.
     public static func redact(arguments: [String]) -> String {
         var pending = Pending.nothing
-        var tool = ""
-        var before = ["", ""]
+        // every tool named so far: a later argument that happens to be a tool's name must not end another's rules
+        var tools = Set<String>()
+        // "vault" … "login", and "config" … "set" … <secret setting>
+        var login = 0, setting = 0
         return arguments.map { argument -> String in
             let source = argument as NSString
             let whole = NSRange(location: 0, length: source.length)
-            let previous = before
-            before = [previous[1], argument]
             let wanted = pending
             pending = .nothing
             switch wanted {
@@ -260,31 +288,28 @@ public enum Redactor {
             }
             if matches(wholeSingleDash, argument) { pending = matches(passwordWords, argument) ? .any : .value; return argument }
             if matches(wholePassSpec, argument) { pending = .passSpec; return argument }
-            if ["config", "configure"].contains(previous[0]) && previous[1] == "set" && matches(wholeSettingName, argument) {
-                pending = .any
-                return argument
-            }
-            switch tool {
-            case "curl":
+            if login == 2 && !argument.hasPrefix("-") && !argument.contains("=") { return mark }
+            if setting == 3 && !argument.hasPrefix("-") { return mark }
+            if login == 1 && argument == "login" { login = 2; return argument }
+            if setting == 1 && argument == "set" { setting = 2; return argument }
+            if setting == 2 && matches(wholeSettingName, argument) { setting = 3; return argument }
+            if tools.contains("curl") {
                 if matches(curlUser, argument) { pending = .containing(":"); return argument }
                 if matches(curlCookie, argument) { pending = .containing("="); return argument }
                 if let m = curlJoined.firstMatch(in: argument, range: whole) { return source.substring(with: m.range(at: 1)) + mark }
-            case "mysql":
-                if argument.hasPrefix("-p") && argument.count > 2 { return "-p" + mark }
-            case "sshpass":
-                // its own -p only: the command it runs may have one too
-                if argument == "-p" { pending = .any; tool = ""; return argument }
-                if argument.hasPrefix("-p") { tool = ""; return "-p" + mark }
-            case "redis-cli":
-                if argument == "-a" { pending = .any; return argument }
-            case "vault":
-                if argument == "login" { tool = "vault login"; return argument }
-            case "vault login":
-                if !argument.hasPrefix("-") && !argument.contains("=") { tool = ""; return mark }
-            default: break
             }
+            if tools.contains("mysql") && argument.hasPrefix("-p") && argument.count > 2 { return "-p" + mark }
+            // its own -p only: the command it runs may have one too
+            if tools.contains("sshpass") && argument.hasPrefix("-p") {
+                tools.remove("sshpass")
+                if argument == "-p" { pending = .any; return argument }
+                return "-p" + mark
+            }
+            if tools.contains("redis-cli") && argument == "-a" { pending = .any; return argument }
             let base = (argument as NSString).lastPathComponent
-            if ["curl", "sshpass", "redis-cli", "vault"].contains(base) { tool = base } else if matches(mysqlName, base) { tool = "mysql" }
+            if ["curl", "sshpass", "redis-cli"].contains(base) { tools.insert(base) } else if matches(mysqlName, base) { tools.insert("mysql") }
+            if base == "vault" && login == 0 { login = 1 }
+            if ["config", "configure", "npm", "pnpm", "yarn", "aws"].contains(base) && setting == 0 { setting = 1 }
             for (pattern, variable) in joinedValue {
                 if let m = pattern.firstMatch(in: argument, range: whole) {
                     let name = source.substring(with: m.range(at: 2))
