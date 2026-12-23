@@ -590,7 +590,7 @@ q="$(cat "$HEAVY_HOME/queue/$t")"
 check "a ticket keeps line 1 and adds the session, directory and command" '[[ "$(sed -n 1p <<<"$q")" == "v2 "* && "$q" == *$'"'"'\nsession='"'"'"$sid"$'"'"'\nsession_name=Queue%20name\ncwd='"'"'"$PWD"$'"'"'\ncmd=true two'"'"' ]]' "$q"
 HEAVY_MAX=1 "$HEAVY" printf '%s' $'x\ny' >"$TMP/nl.out" & c=$!
 sleep 1.3
-t2="$(ls "$HEAVY_HOME/queue" | grep -- "-$(printf %07d "$c")$")"
+t2="$(cd "$HEAVY_HOME/queue" && echo *-"$(printf %07d "$c")")"
 check "a newline in the command stays on the cmd line of the ticket" '[[ "$(sed -n 5p "$HEAVY_HOME/queue/$t2")" == "cmd=printf %s x y" && $(wc -l <"$HEAVY_HOME/queue/$t2") -eq 5 ]]' "$(cat "$HEAVY_HOME/queue/$t2")"
 # a ticket as heavy 0.3.2 wrote it (one line) next to new ones
 printf '%s\n' "$(sed -n 1p "$HEAVY_HOME/queue/$t")" >"$HEAVY_HOME/queue/$t"
@@ -598,7 +598,9 @@ check "bump works with an old one-line ticket next to new ones" '"$HEAVY" bump "
 "$HEAVY" cancel "$b" >/dev/null; rc_cancel=$?
 wait "$b" 2>/dev/null
 check "cancel works with an old one-line ticket" '[[ $rc_cancel == 0 ]]'
-"$HEAVY" cancel "$c" >/dev/null; rc_cancel=$?
+"$HEAVY" cancel "$c" >/dev/null
+# shellcheck disable=SC2034  # read inside the eval-ed check string
+rc_cancel=$?
 wait "$c" 2>/dev/null
 check "cancel works with a ticket carrying the new lines" '[[ $rc_cancel == 0 && ! -s "$TMP/nl.out" ]]'
 wait "$a"
@@ -743,7 +745,8 @@ unset HEAVY_MAX HEAVY_TEST_BUSY
 if [[ -n "${HEAVY_E2E_HEAVYD:-}" ]]; then
   echo "end to end with $HEAVY_E2E_HEAVYD"
   fresh e2e
-  export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_HEAVYD="$(cd "$(dirname "$HEAVY_E2E_HEAVYD")" && pwd)/$(basename "$HEAVY_E2E_HEAVYD")"
+  e2e_dir="$(cd "$(dirname "$HEAVY_E2E_HEAVYD")" && pwd)"
+  export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_HEAVYD="$e2e_dir/${HEAVY_E2E_HEAVYD##*/}"
   export CLAUDE_CODE_SESSION_ID=00000000-0000-4000-8000-00000000000e CLAUDE_PID=909 CLAUDE_CONFIG_DIR="$TMP/query-claude"
   printf '{"sessionId":"%s","name":"End to end","nameSource":"user"}' "$CLAUDE_CODE_SESSION_ID" >"$CLAUDE_CONFIG_DIR/sessions/909.json"
   mkdir -p "$HEAVY_HOME"
