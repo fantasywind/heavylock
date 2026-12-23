@@ -3,7 +3,7 @@
 //   tasks        one row per job (see JobStore.swift), kept 90 days
 //   samples      per-job 5 s average CPU and max memory, kept 7 days
 //   machine      machine CPU / free memory / running / queued every 5 s, kept 7 days
-//   machine_ext  further machine values of the same instants, kept 7 days
+//   machine_ext  memory pressure, swap, free disk space and thermal state of the same instants, kept 7 days
 //   events       start / end / hook events imported incrementally from heavy.log, kept 90 days
 // Cleanup runs hourly, incremental vacuum daily.
 // SPDX-License-Identifier: MIT
@@ -154,9 +154,11 @@ public final class Sampler {
     // 5-second aggregates
     private var acc: [String: (entry: Entry, sumCpu: Double, n: Int, maxRss: Double)] = [:]
     private var machineAcc: (sum: Double, n: Int) = (0, 0)
+    private var pressureMax = 0
     private var lastPersist: Double = 0
     private var schemaReady = false
     private var schemaRetryAt: Double = 0
+    private let disk = DiskSpace()
     // derived from the database, refreshed every 5 s
     private var cachedStats = Stats(starts: 0, fails: 0, wait_median: nil, wait_max: nil)
     private var cachedUsage: [Usage] = []
@@ -309,7 +311,7 @@ public final class Sampler {
     /// Forget the previous sample, for when sampling resumes after another process took over.
     public func resetBaseline() {
         prevCpu = [:]; prevWall = 0; prevHost = []; busyEMA = nil
-        acc = [:]; machineAcc = (0, 0)
+        acc = [:]; machineAcc = (0, 0); pressureMax = 0
     }
 
     // MARK: Writer lock
@@ -417,6 +419,7 @@ public final class Sampler {
             acc[e.key] = (e, (a?.sumCpu ?? 0) + e.cpu, (a?.n ?? 0) + 1, max(a?.maxRss ?? 0, e.rss))
         }
         machineAcc = (machineAcc.sum + busy, machineAcc.n + 1)
+        pressureMax = max(pressureMax, pressure)
         if now - lastPersist >= persistInterval {
             if persists && acquireWriterLock() {
                 persist(now, wip: wip, free: free, queueCount: queue.count)
@@ -424,6 +427,7 @@ public final class Sampler {
                 lastPersist = now
                 acc = [:]
                 machineAcc = (0, 0)
+                pressureMax = 0
                 refreshCache(db, now, liveKeys: wip.map(\.key))
             }
         }
@@ -460,7 +464,13 @@ public final class Sampler {
                Array(live))
         db.run("INSERT OR REPLACE INTO machine VALUES (?,?,?,?,?)",
                [now, machineAcc.sum / Double(max(machineAcc.n, 1)), Int(free), wip.count, queueCount])
+        if schemaReady {
+            let swap = SystemRead.swap()
+            db.run("INSERT OR REPLACE INTO machine_ext(ts, pressure, swap_used, swap_total, disk_free, thermal) VALUES (?,?,?,?,?,?)",
+                   [now, pressureMax, swap?.used, swap?.total, disk.free(state, now: now), SystemRead.thermal()])
+        }
         machineAcc = (0, 0)
+        pressureMax = 0
         importLog(db, live: jobs)
         cleanup(db, now)
         db.exec("COMMIT")
@@ -653,11 +663,13 @@ public final class Sampler {
             Task(key: e.key, pid: e.pid, project: projectOf(e.cwd), cmd: e.cmd, cwd: e.cwd, since: e.since, cpu: e.cpu, rss: e.rss,
                  samples: downsample(joined(taskHistory[e.key] ?? [], taskRing[e.key] ?? [])))
         }
+        let swap = SystemRead.swap()
         return Snapshot(now: now, ncpu: ncpu, busy: busy, free: free, limit: limit, cap: cap, min_free: minFree,
                         level: level, title: title, detail: detail, memHog: memHog, warn: !reasons.isEmpty && !queue.isEmpty, oldest_wait: oldest,
                         warm_cores: warm, warm_secs: Double(cfg.warmSecs), warm_per_job: Double(cfg.warmCores),
                         machine: downsample(joined(machineHistory, machineRing)), stats: cachedStats, wip: tasks,
                         queue: queue.map { Waiting(pid: $0.pid, project: projectOf($0.cwd), cmd: $0.cmd, cwd: $0.cwd, since: $0.since) },
-                        usage: cachedUsage)
+                        usage: cachedUsage, pressure: pressure, swapUsed: swap?.used, swapTotal: swap?.total,
+                        diskFree: disk.free(state, now: now), thermal: SystemRead.thermal())
     }
 }

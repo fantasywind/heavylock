@@ -192,7 +192,7 @@ final class SamplerJobTests: XCTestCase {
 
     private func count(_ sampler: Sampler, _ sql: String) -> Int { Int(sampler.db?.rows(sql).first?.first as? Double ?? -1) }
 
-    func testImportsShortJobsAcrossARotation() throws {
+    func testImportsShortJobsAcrossARotationAndStoresMachineValues() throws {
         let now = Double(Int(Date().timeIntervalSince1970))
         let log = state + "/heavy.log"
         try line(now - 20, "start pid=41 wait=0s key=41-\(Int(now - 20)) session=s session_name=n cwd=/w/app cmd=first")
@@ -202,6 +202,8 @@ final class SamplerJobTests: XCTestCase {
         sample(sampler)
         XCTAssertEqual(sampler.db?.meta("schema"), "2")
         XCTAssertEqual(count(sampler, "SELECT COUNT(*) FROM tasks"), 1)
+        XCTAssertGreaterThanOrEqual(count(sampler, "SELECT COUNT(*) FROM machine_ext"), 1)
+        XCTAssertGreaterThanOrEqual(count(sampler, "SELECT COUNT(*) FROM machine_ext WHERE pressure >= 1 AND swap_total >= 0 AND thermal >= 0"), 1)
 
         // the end of the first job is written just before the file is rotated
         let handle = try XCTUnwrap(FileHandle(forWritingAtPath: log))
