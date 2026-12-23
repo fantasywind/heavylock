@@ -13,6 +13,14 @@ final class ReadDB {
         let code = sqlite3_open_v2(path, &h, SQLITE_OPEN_READONLY, nil)
         guard code == SQLITE_OK else { throw Self.error(code) }
         sqlite3_busy_timeout(h, 500)
+        // redacted(text, cut): the text as it is shown, so a filter cannot tell what is hidden
+        sqlite3_create_function(h, "redacted", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, values in
+            guard let values, let bytes = sqlite3_value_text(values[0]) else { return sqlite3_result_null(context) }
+            let text = String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(values[0]))), as: UTF8.self)
+                .replacingOccurrences(of: "\n", with: " ")
+            let shown = Redactor.redact(text, cut: sqlite3_value_int(values[1]) != 0).text
+            sqlite3_result_text(context, shown, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }, nil, nil)
         _ = try rows("PRAGMA query_only=1")
         let version = try rows("SELECT v FROM meta WHERE k='schema'").first?.first as? String
         guard (version.flatMap { Int($0) } ?? 0) >= JobStore.schema else { throw QueryError.outdatedDatabase }

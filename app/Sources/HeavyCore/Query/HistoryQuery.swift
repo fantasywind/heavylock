@@ -41,12 +41,20 @@ struct HistoryQuery {
         if let text = options["--search"], !text.isEmpty {
             guard text.count <= Self.maxSearch else { throw QueryError.usage("--search takes at most \(Self.maxSearch) characters") }
             let pattern = "%" + Self.escapeLike(text) + "%"
-            add("(session_name LIKE ? ESCAPE '\\' OR project LIKE ? ESCAPE '\\' OR cmd LIKE ? ESCAPE '\\' OR cwd LIKE ? ESCAPE '\\')",
-                [pattern, pattern, pattern, pattern])
+            // Only the text as shown counts. The raw column is tried first because it is cheap, and a shown text can
+            // only contain something the raw one does not where the mark is involved.
+            let marked = text.contains("•")
+            let columns = [("session_name", "0"), ("project", "0"), ("cwd", "0"),
+                           ("cmd", "samples = 0 AND length(CAST(cmd AS BLOB)) >= \(Job.logCut)")]
+            let each = columns.map { column, cut in
+                (marked ? "" : "REPLACE(\(column), char(10), ' ') LIKE ? ESCAPE '\\' AND ") + "redacted(\(column), \(cut)) LIKE ? ESCAPE '\\'"
+            }
+            add("(" + each.map { "(\($0))" }.joined(separator: " OR ") + ")",
+                Array(repeating: pattern, count: columns.count * (marked ? 1 : 2)))
         }
         if let project = options["--project"] {
             // worktrees belong to their repository
-            add("(project = ? OR project LIKE ? ESCAPE '\\')", [project, Self.escapeLike(project) + " (%)"])
+            add("(redacted(project, 0) = ? OR redacted(project, 0) LIKE ? ESCAPE '\\')", [project, Self.escapeLike(project) + " (%)"])
         }
         switch options["--session"] {
         case nil: break

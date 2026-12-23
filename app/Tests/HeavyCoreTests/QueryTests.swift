@@ -146,6 +146,33 @@ final class QueryTests: XCTestCase {
         XCTAssertEqual(code(s.run("history", "--json", "--search", String(repeating: "a", count: 201))), "USAGE 2")
     }
 
+    /// Whether something matches must not tell what is hidden: filters see the text as it is shown.
+    func testFiltersCannotFindHiddenText() {
+        s.job(6001, ago: 500, run: 60, project: "vault", cmd: "deploy --token hunter2secret --verbose", session: QueryScenario.shop.id,
+              name: "rotate API_KEY=zzsecretzz")
+        s.job(6002, ago: 400, run: 60, project: "vault", cmd: "psql postgres://admin:pa55word@db/x")
+        s.db.run("UPDATE tasks SET cwd='/srv/API_KEY=dirsecret', project='proj PASSWORD=projsecret' WHERE pid=6002")
+        for hidden in ["hunter2", "secretzz", "pa55", "admin:", "dirsecret", "projsecret"] {
+            let answer = history("--search", hidden)
+            XCTAssertEqual(answer["matched"] as? Int, 0, hidden)
+            XCTAssertEqual(keys(answer).count, 0, hidden)
+        }
+        XCTAssertEqual(history("--project", "proj PASSWORD=projsecret")["matched"] as? Int, 0)
+        XCTAssertEqual(history("--project", "proj PASSWORD=•••")["matched"] as? Int, 1)
+        XCTAssertEqual(history("--search", "--token •••")["matched"] as? Int, 1)
+        XCTAssertEqual(history("--search", "API_KEY=•••")["matched"] as? Int, 2)
+        XCTAssertEqual(history("--search", "deploy")["matched"] as? Int, 1)
+        for range in ["1h", "24h", "7d", "now"] {
+            let out = s.run("stats", "--json", "--range", range).output
+            for hidden in ["secretzz", "projsecret", "dirsecret", "pa55"] { XCTAssertFalse(out.contains(hidden), "\(range) \(hidden)") }
+        }
+        let all = s.run("history", "--json", "--limit", "200").output
+        for hidden in ["hunter2", "secretzz", "pa55", "dirsecret", "projsecret"] { XCTAssertFalse(all.contains(hidden), hidden) }
+        let shown = s.run("show", "--json", "6001-\(Int(QueryScenario.now - 500))").output
+        XCTAssertFalse(shown.contains("secretzz") || shown.contains("hunter2"))
+        XCTAssertTrue(shown.contains("\"command_redacted\":true"))
+    }
+
     func testQueuedCommandOfTheGate() {
         XCTAssertEqual(Sampler.command(of: ["bash", "/usr/local/bin/heavy", "--", "tool", "--password", "two words", "x"]),
                        "tool --password ••• x")
