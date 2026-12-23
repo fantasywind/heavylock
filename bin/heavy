@@ -343,6 +343,56 @@ hook() {
   exit 0
 }
 
+# ---------- Claude Code session ----------
+# Recorded with each job for its history. The two sources are internal files of Claude Code with no stability
+# promise, so every step may fail and none of them may affect the run: no output, no exit status.
+
+# one value of a ticket or log line: %, blank, tab, newline, " and = are percent-encoded
+encode_field() {
+  local s="$1"
+  s="${s//\%/%25}"; s="${s// /%20}"; s="${s//$'\t'/%09}"; s="${s//$'\n'/%0A}"; s="${s//\"/%22}"; s="${s//=/%3D}"
+  printf '%s' "$s"
+}
+
+# newlines and tabs become blanks, so a value stays on its own line
+one_line() {
+  case "$1" in
+    *$'\n'*|*$'\r'*|*$'\t'*) printf '%s' "$1" | tr '\n\r\t' '   ' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# a string field of a JSON file, empty when it is missing (plutil prints its errors on stdout)
+json_field() {
+  local v
+  v="$(/usr/bin/plutil -extract "$2" raw -o - "$1" 2>/dev/null </dev/null)" && printf '%s' "$v"
+}
+
+# sets SESSION_ID (empty: not started by Claude Code) and SESSION_NAME (empty: unknown)
+read_session() {
+  local id="${CLAUDE_CODE_SESSION_ID:-}" dir file="" hits name
+  SESSION_ID=""; SESSION_NAME=""
+  [[ "$id" =~ ^[A-Za-z0-9-]{1,64}$ ]] || return 0
+  SESSION_ID="$id"
+  dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
+  if [[ "${CLAUDE_PID:-}" =~ ^[0-9]+$ && -f "$dir/$CLAUDE_PID.json" ]]; then
+    [[ "$(json_field "$dir/$CLAUDE_PID.json" sessionId)" == "$id" ]] && file="$dir/$CLAUDE_PID.json"
+  fi
+  if [[ -z "$file" ]]; then
+    # only *.json: the same directory holds *.key files, which must never be opened
+    hits="$(grep -lF -- "$id" "$dir"/*.json 2>/dev/null </dev/null)"
+    [[ -n "$hits" && "$hits" != *$'\n'* && -f "$hits" && "$(json_field "$hits" sessionId)" == "$id" ]] && file="$hits"
+  fi
+  [[ -n "$file" ]] || return 0
+  # a "derived" name is made up from the folder name: not a name the user knows
+  [[ "$(json_field "$file" nameSource)" == derived ]] && return 0
+  name="$(json_field "$file" name)"
+  [[ "$name" == *[[:cntrl:]]* ]] && name="$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\037\177')"
+  # cut at 120 characters, not bytes, whatever the locale of the caller is
+  (( ${#name} > 120 )) && name="$( (LC_ALL=en_US.UTF-8; printf '%s' "${name:0:120}") 2>/dev/null)"
+  SESSION_NAME="$name"
+}
+
 # ---------- status ----------
 
 status() {
@@ -810,8 +860,11 @@ mkdir -p "$DIR" "$QDIR" "$PRIO" "$AWAKE"
 me=$$
 ticket="$QDIR/$(date +%s)-$(printf '%07d' "$me")"
 holder="$DIR/h-$me"
-printf 'v2 %s\n' "$(proc_start "$me")" >"$ticket"
+read_session
 t_enq=$(date +%s)
+# line 1 is read by cancel and bump; the other lines describe the job
+printf 'v2 %s\nsession=%s\nsession_name=%s\ncwd=%s\ncmd=%s\n' "$(proc_start "$me")" "$SESSION_ID" \
+  "$(encode_field "$SESSION_NAME")" "$(one_line "$PWD")" "$(one_line "$*")" >"$ticket"
 watcher=""
 cleanup() {
   [[ -n "$watcher" ]] && kill "$watcher" 2>/dev/null
@@ -828,8 +881,10 @@ while :; do
     ok="$G_ADMIT"
   if (( ok )); then if (( h - G_STUCK < MIN )); then why="min"; else why="load"; fi; fi
     if (( ok )) && mkdir "$holder" 2>/dev/null; then
-      echo "$me" >"$holder/pid"
+      # pid comes last: a sampler that sees it finds the session and the command already there
+      printf '%s\n%s\n%s\n' "$SESSION_ID" "$SESSION_NAME" "$t_enq" 2>/dev/null >"$holder/session"
       printf '%s :: %s\n' "$PWD" "$*" >"$holder/cmd"
+      echo "$me" >"$holder/pid"
       since_key="$(stat -f %m "$holder" 2>/dev/null || echo 0)"   # the directory is not touched again
       printf '%s 0\n' "$(now_epoch)" >"$AWAKE/$me-$since_key"
       rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")"
@@ -841,7 +896,7 @@ done
 
 t_start=$(date +%s)
 cmd_short="$(printf '%s' "$*" | tr '\n\t' '  ' | cut -c1-200)"
-log "start pid=$me wait=$((t_start - t_enq))s holders=$((h + 1)) warm=$young cpu=$busy/$NCPU free=${free}% why=$why cwd=$PWD cmd=$cmd_short"
+log "start pid=$me wait=$((t_start - t_enq))s holders=$((h + 1)) warm=$young cpu=$busy/$NCPU free=${free}% why=$why key=$me-$since_key session=$SESSION_ID session_name=$(encode_field "$SESSION_NAME") cwd=$PWD cmd=$cmd_short"
 # run the child in the background so INT/TERM can be forwarded immediately; <&0 keeps stdin
 HEAVY_LOCK_HELD=1 "$@" <&0 &
 child=$!
@@ -861,9 +916,9 @@ if (( STUCK_SECS > 0 )); then
   ) >/dev/null 2>&1 </dev/null &
   watcher=$!
 fi
-trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=130(INT) cmd=$cmd_short"; cleanup; exit 130' INT
-trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=143(TERM) cmd=$cmd_short"; cleanup; exit 143' TERM
+trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=130(INT) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 130' INT
+trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; log "end   pid=$me rc=143(TERM) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 143' TERM
 wait "$child"
 rc=$?
-log "end   pid=$me run=$(( $(date +%s) - t_start ))s rc=$rc cmd=$cmd_short"
+log "end   pid=$me run=$(( $(date +%s) - t_start ))s rc=$rc key=$me-$since_key cmd=$cmd_short"
 exit "$rc"

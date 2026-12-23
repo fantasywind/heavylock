@@ -8,6 +8,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HEAVY="$ROOT/bin/heavy"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}"/heavy-test.XXXXXX)"; TMP="$(cd "$TMP" && pwd)"
 pass=0 fail=0
+# the suite may run inside Claude Code: no test may see its session or its session files
+unset CLAUDE_CODE_SESSION_ID CLAUDE_PID
+export CLAUDE_CONFIG_DIR="$TMP/claude"
 NCPU="$(sysctl -n hw.ncpu)"
 
 # Tests never reach the real launchctl: a stand-in records every call and remembers whether the job is loaded.
@@ -499,6 +502,115 @@ done
 export HEAVY_HEAVYD="$TMP/heavyd"
 check "the real LaunchAgents directory is unchanged after the daemon tests" '[[ "$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E "lilas|heavy|waitboard")" == "$la_before" ]]'
 unset HEAVY_HEAVYD
+
+echo "session record"
+fresh session
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_TEST_PRESSURE=1 HEAVY_TEST_FREE=90
+export CLAUDE_CONFIG_DIR="$TMP/session-claude"
+sdir="$CLAUDE_CONFIG_DIR/sessions"
+mkdir -p "$sdir"
+sid=00000000-0000-4000-8000-000000000001
+# <file name> <session id> <name as JSON string body> [nameSource]
+sfile() { printf '{"sessionId":"%s","name":"%s","nameSource":"%s"}' "$2" "$3" "${4:-user}" >"$sdir/$1.json"; }
+# runs one job and prints the two lines the holder had for it
+held() { "$HEAVY" sh -c 'sed -n 1,2p "$HEAVY_HOME"/holders/*/session' 2>&1; }
+last_start() { grep $'\tstart' "$HEAVY_HOME/heavy.log" | tail -1; }
+
+out="$(held)"
+check "without a session id the record is empty (not started by Claude Code)" '[[ "$out" == "" && "$(last_start)" == *" session= session_name= cwd="* ]]' "$out"
+
+export CLAUDE_CODE_SESSION_ID="$sid" CLAUDE_PID=4242
+sfile 4242 "$sid" "Payment flow"
+out="$(held)"
+check "the session file of CLAUDE_PID names the job" '[[ "$out" == "$sid"$'"'"'\n'"'"'"Payment flow" ]]' "$out"
+check "the start line carries the session, name percent-encoded" '[[ "$(last_start)" == *" session=$sid session_name=Payment%20flow cwd="* ]]' "$(last_start)"
+
+sfile 4242 other-session "Somebody else"
+sfile 5151 "$sid" "Found by id"
+out="$(held)"
+check "a CLAUDE_PID file of another session is not used; the id is looked up instead" '[[ "$out" == *$'"'"'\n'"'"'"Found by id" ]]' "$out"
+rm "$sdir/5151.json"
+out="$(held)"
+check "no file of this session: the id is kept without a name" '[[ "$out" == "$sid" ]]' "$out"
+CLAUDE_PID='../x' sfile 5151 "$sid" "Found by id"
+out="$(CLAUDE_PID='not-a-number' held)"
+check "a CLAUDE_PID that is not a number is ignored" '[[ "$out" == *"Found by id" ]]' "$out"
+sfile 5252 "$sid" "Twice"
+out="$(held)"
+check "two files with the id: no name is guessed" '[[ "$out" == "$sid" ]]' "$out"
+rm "$sdir/5151.json" "$sdir/5252.json"
+
+sfile 4242 "$sid" "folder name" derived
+out="$(held)"
+check "a derived name counts as no name" '[[ "$out" == "$sid" ]]' "$out"
+
+sfile 4242 "$sid" 'a b cwd=/x rc=9 \"q\" 50%\nnext\tcol\u0001'
+out="$(held)"
+check "control characters are removed from the name" '[[ "$out" == "$sid"$'"'"'\n'"'"'"a b cwd=/x rc=9 \"q\" 50%nextcol" ]]' "$out"
+line="$(last_start)"
+check "a hostile name cannot add fields to the log line" '[[ "$line" == *" session_name=a%20b%20cwd%3D/x%20rc%3D9%20%22q%22%2050%25nextcol cwd=$PWD cmd="* ]]' "$line"
+out="$("$HEAVY" events --json)"
+check "events --json still finds cwd and cmd" '[[ "$out" == *"\"cwd\":\"$PWD\""* ]] && printf "%s" "$out" | JSONV' "$out"
+
+long=""; for _ in $(seq 1 130); do long="${long}中"; done
+sfile 4242 "$sid" "$long"
+out="$(LC_ALL=C "$HEAVY" sh -c 'sed -n 2p "$HEAVY_HOME"/holders/*/session')"
+check "a long name is cut at 120 characters, not bytes, in the C locale" '[[ "$(printf "%s" "$out" | LC_ALL=en_US.UTF-8 wc -m | tr -d " ")" == 120 && "$(printf "%s" "$out" | wc -c | tr -d " ")" == 360 ]]' "bytes=$(printf "%s" "$out" | wc -c)"
+
+# the sessions directory also holds key files. A fifo would block whoever opens it.
+sfile 4242 "$sid" "Keys stay shut"
+mkfifo "$sdir/4242.key" "$sdir/zz.key"
+CLAUDE_PID=1 "$HEAVY" sh -c 'sed -n 2p "$HEAVY_HOME"/holders/*/session' >"$TMP/key.out" 2>&1 & a=$!
+opened=0
+waitfor '! kill -0 "$a" 2>/dev/null' 80 || { opened=1; kill "$a"; : >"$sdir/4242.key" & : >"$sdir/zz.key" & }
+wait "$a" 2>/dev/null
+check "key files are never opened" '[[ $opened == 0 && "$(cat "$TMP/key.out")" == "Keys stay shut" ]]' "opened=$opened $(cat "$TMP/key.out")"
+rm -f "$sdir"/*.key
+
+# whatever goes wrong while reading, the command runs as before
+for broken in 'garbage{' '[1,2]' ''; do
+  printf '%s' "$broken" >"$sdir/4242.json"
+  out="$("$HEAVY" sh -c 'echo ran; exit 7' 2>"$TMP/err")"; rc=$?
+  check "a session file holding '$broken' changes nothing for the command" '[[ "$out" == ran && $rc == 7 && ! -s "$TMP/err" ]]' "rc=$rc $(cat "$TMP/err")"
+done
+rm -rf "$sdir"
+out="$("$HEAVY" sh -c 'echo ran; exit 7' 2>"$TMP/err")"; rc=$?
+check "no sessions directory changes nothing for the command" '[[ "$out" == ran && $rc == 7 && ! -s "$TMP/err" ]]' "rc=$rc $(cat "$TMP/err")"
+out="$(CLAUDE_CODE_SESSION_ID='bad id/..' held)"
+check "a malformed session id is treated as none" '[[ -z "$out" ]]' "$out"
+
+mkdir -p "$sdir"; sfile 4242 "$sid" "Queue name"
+"$HEAVY" sh -c 'stat -f %m "$HEAVY_HOME"/holders/*/ >"$HEAVY_HOME/mtime"; sleep 3' & a=$!
+waitfor '[[ -s "$HEAVY_HOME/mtime" ]]' 50
+HEAVY_MAX=1 "$HEAVY" true two & b=$!
+sleep 1.3
+t="$(ls "$HEAVY_HOME/queue")"
+q="$(cat "$HEAVY_HOME/queue/$t")"
+check "a ticket keeps line 1 and adds the session, directory and command" '[[ "$(sed -n 1p <<<"$q")" == "v2 "* && "$q" == *$'"'"'\nsession='"'"'"$sid"$'"'"'\nsession_name=Queue%20name\ncwd='"'"'"$PWD"$'"'"'\ncmd=true two'"'"' ]]' "$q"
+HEAVY_MAX=1 "$HEAVY" printf '%s' $'x\ny' >"$TMP/nl.out" & c=$!
+sleep 1.3
+t2="$(ls "$HEAVY_HOME/queue" | grep -- "-$(printf %07d "$c")$")"
+check "a newline in the command stays on the cmd line of the ticket" '[[ "$(sed -n 5p "$HEAVY_HOME/queue/$t2")" == "cmd=printf %s x y" && $(wc -l <"$HEAVY_HOME/queue/$t2") -eq 5 ]]' "$(cat "$HEAVY_HOME/queue/$t2")"
+# a ticket as heavy 0.3.2 wrote it (one line) next to new ones
+printf '%s\n' "$(sed -n 1p "$HEAVY_HOME/queue/$t")" >"$HEAVY_HOME/queue/$t"
+check "bump works with an old one-line ticket next to new ones" '"$HEAVY" bump "$c" >/dev/null && "$HEAVY" bump "$b" >/dev/null'
+"$HEAVY" cancel "$b" >/dev/null; rc_cancel=$?
+wait "$b" 2>/dev/null
+check "cancel works with an old one-line ticket" '[[ $rc_cancel == 0 ]]'
+"$HEAVY" cancel "$c" >/dev/null; rc_cancel=$?
+wait "$c" 2>/dev/null
+check "cancel works with a ticket carrying the new lines" '[[ $rc_cancel == 0 && ! -s "$TMP/nl.out" ]]'
+wait "$a"
+key="$(sed -n 's/.* key=\([0-9-]*\) .*/\1/p' <<<"$(grep $'\tstart' "$HEAVY_HOME/heavy.log" | tail -1)")"
+check "the log key is the pid and the start time of the holder, the sampler's key" '[[ "$key" == "$a-$(cat "$HEAVY_HOME/mtime")" ]]' "key=$key mtime=$(cat "$HEAVY_HOME/mtime")"
+check "the end line carries the same key before cmd" '[[ "$(grep $'"'"'\tend '"'"' "$HEAVY_HOME/heavy.log" | tail -1)" == *" rc=0 key=$key cmd="* ]]'
+"$HEAVY" sleep 20 & a=$!
+waitfor '[[ -n "$(ls "$HEAVY_HOME/holders")" ]]' 50
+sleep 0.5
+kill -TERM "$a"; wait "$a" 2>/dev/null
+check "the end line of a terminated job carries its key" '[[ "$(tail -1 "$HEAVY_HOME/heavy.log")" == *"rc=143(TERM) key=$a-"*" cmd=sleep 20" ]]' "$(tail -1 "$HEAVY_HOME/heavy.log")"
+unset CLAUDE_CODE_SESSION_ID CLAUDE_PID
+export CLAUDE_CONFIG_DIR="$TMP/claude"
 
 rm -rf "$TMP"
 echo
