@@ -346,6 +346,21 @@ final class QueryDatabaseTests: XCTestCase {
         XCTAssertEqual(try files(s.dir), [])
     }
 
+    func testADatabaseWithoutItsWalFilesIsReadAndNotChanged() throws {
+        let s = try QueryScenario(history: false)
+        defer { s.remove() }
+        XCTAssertTrue(s.db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+        // a copy of the database file alone, as a backup or a restore leaves it
+        let copy = s.dir + "/copy"
+        try FileManager.default.createDirectory(atPath: copy, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: s.dir + "/stats.db", toPath: copy + "/stats.db")
+        s.values["HOME"] = copy
+        let before = try Data(contentsOf: URL(fileURLWithPath: copy + "/stats.db"))
+        XCTAssertEqual(s.run("history", "--json").status, 0)
+        XCTAssertEqual(s.run("stats", "--json", "--range", "24h").status, 0)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: copy + "/stats.db")), before)
+    }
+
     func testOldUnreadableAndBusyDatabases() throws {
         let s = try QueryScenario(history: false)
         defer { s.remove() }

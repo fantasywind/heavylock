@@ -129,8 +129,13 @@ holder_awake() {
   H_AWAKE="$awake"
 }
 
+# The state directory holds command lines: whoever creates it makes it private. One that exists is left as it is.
+private_state() {
+  [[ -d "$STATE" ]] || { mkdir -p "$STATE" && chmod 700 "$STATE"; } 2>/dev/null
+}
+
 log() {
-  mkdir -p "$STATE"
+  private_state
   if [[ -f "$LOG" ]] && (( $(stat -f %z "$LOG" 2>/dev/null || echo 0) > 5242880 )); then mv -f "$LOG" "$LOG.1"; fi
   [[ -f "$LOG" ]] || (umask 077; : >>"$LOG")   # it holds command lines
   printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(printf '%s' "$*" | tr '\n\r' '  ')" >>"$LOG"
@@ -643,12 +648,19 @@ one_line() {
 }
 
 # a string field of a JSON file, empty when it is missing (plutil prints its errors on stdout)
-json_field() {
-  local v
-  v="$(/usr/bin/plutil -extract "$2" raw -o - "$1" 2>/dev/null </dev/null)" && printf '%s' "$v"
+# The top-level strings of a session record, from one plutil run.
+session_fields() {   # <file>: sets F_ID, F_SOURCE and F_NAME
+  local line key="" value="" out
+  F_ID=""; F_SOURCE=""; F_NAME=""
+  out="$(/usr/bin/plutil -p "$1" 2>/dev/null </dev/null)" || return 1
+  while IFS= read -r line; do
+    # a line that starts no key continues the value before it
+    if [[ "$line" != '  "'*'" => '* && "$line" != "}" ]]; then value+=$'\n'"$line"; continue; fi
+    value="${value#\"}"; value="${value%\"}"
+    case "$key" in sessionId) F_ID="$value" ;; nameSource) F_SOURCE="$value" ;; name) F_NAME="$value" ;; esac
+    key="${line#  \"}"; key="${key%%\" => *}"; value="${line#*\" => }"
+  done <<<"$out"
 }
-
-# sets SESSION_ID (empty: not started by Claude Code) and SESSION_NAME (empty: unknown)
 read_session() {
   local id="${CLAUDE_CODE_SESSION_ID:-}" dir file="" hits name
   SESSION_ID=""; SESSION_NAME=""
@@ -656,17 +668,17 @@ read_session() {
   SESSION_ID="$id"
   dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
   if [[ "${CLAUDE_PID:-}" =~ ^[0-9]+$ && -f "$dir/$CLAUDE_PID.json" ]]; then
-    [[ "$(json_field "$dir/$CLAUDE_PID.json" sessionId)" == "$id" ]] && file="$dir/$CLAUDE_PID.json"
+    session_fields "$dir/$CLAUDE_PID.json" && [[ "$F_ID" == "$id" ]] && file="$dir/$CLAUDE_PID.json"
   fi
   if [[ -z "$file" ]]; then
     # only *.json: the same directory holds *.key files, which must never be opened
-    hits="$(grep -lF -- "$id" "$dir"/*.json 2>/dev/null </dev/null)"
-    [[ -n "$hits" && "$hits" != *$'\n'* && -f "$hits" && "$(json_field "$hits" sessionId)" == "$id" ]] && file="$hits"
+    hits="$(grep -D skip -lF -- "$id" "$dir"/*.json 2>/dev/null </dev/null)"
+    [[ -n "$hits" && "$hits" != *$'\n'* && -f "$hits" ]] && session_fields "$hits" && [[ "$F_ID" == "$id" ]] && file="$hits"
   fi
   [[ -n "$file" ]] || return 0
   # a "derived" name is made up from the folder name: not a name the user knows
-  [[ "$(json_field "$file" nameSource)" == derived ]] && return 0
-  name="$(json_field "$file" name)"
+  [[ "$F_SOURCE" == derived ]] && return 0
+  name="$F_NAME"
   [[ "$name" == *[[:cntrl:]]* ]] && name="$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\037\177')"
   # cut at 120 characters, not bytes, whatever the locale of the caller is
   (( ${#name} > 120 )) && name="$( (LC_ALL=en_US.UTF-8; printf '%s' "${name:0:120}") 2>/dev/null)"
@@ -877,6 +889,7 @@ bump_cmd() {
       return 1
     fi
   done
+  private_state
   mkdir -p "$PRIO"
   : >"$PRIO/$(date +%s)-$(printf '%07d' "$pid")"
   # the waiter may have been admitted meanwhile: do not leave a marker behind
@@ -1063,6 +1076,7 @@ daemon_cmd() {
     install)
       bin="$(find_heavyd)" || { echo "heavy: heavyd not found (build it, or set HEAVY_HEAVYD=/path/to/heavyd)" >&2; return 1; }
       [[ -x "$bin" && ! -d "$bin" ]] || { echo "heavy: $bin is not an executable file" >&2; return 1; }
+      private_state
       mkdir -p "$plist_dir" "$STATE"
       # the daemon follows the same state directory and config file as this heavy
       env_xml=""
@@ -1185,6 +1199,7 @@ load_gate_config
 
 # ---------- gate ----------
 
+private_state
 mkdir -p "$DIR" "$QDIR" "$PRIO" "$AWAKE"
 me=$$
 ticket="$QDIR/$(date +%s)-$(printf '%07d' "$me")"

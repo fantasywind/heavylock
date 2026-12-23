@@ -568,6 +568,27 @@ wait "$a" 2>/dev/null
 check "key files are never opened" '[[ $opened == 0 && "$(cat "$TMP/key.out")" == "Keys stay shut" ]]' "opened=$opened $(cat "$TMP/key.out")"
 rm -f "$sdir"/*.key
 
+# one plutil run reads the record: a null beside the name, several lines and quotes in it change nothing
+printf '{"sessionId":"%s","name":"two\\nlines \\"q\\"","extra":null,"nested":{"name":"inner"},"nameSource":"user"}' "$sid" >"$sdir/4242.json"
+out="$(CLAUDE_PID=4242 "$HEAVY" sh -c 'sed -n 2p "$HEAVY_HOME"/holders/*/session')"
+check "a record with nulls, nesting, newlines and quotes is read" '[[ "$out" == "twolines \"q\"" ]]' "$out"
+# a fifo named like a session file would block the search for the id
+sfile 4242 "$sid" "Past the fifo"
+mkfifo "$sdir/aa.json"
+CLAUDE_PID=1 "$HEAVY" sh -c 'sed -n 2p "$HEAVY_HOME"/holders/*/session' >"$TMP/fifo.out" 2>&1 & a=$!
+opened=0
+waitfor '! kill -0 "$a" 2>/dev/null' 80 || { opened=1; kill "$a"; : >"$sdir/aa.json" & }
+wait "$a" 2>/dev/null
+check "a fifo among the session files is skipped" '[[ $opened == 0 && "$(cat "$TMP/fifo.out")" == "Past the fifo" ]]' "opened=$opened $(cat "$TMP/fifo.out")"
+rm -f "$sdir/aa.json"
+
+# a state directory this run creates is private; one that was there keeps its mode
+HEAVY_HOME="$TMP/private/state" "$HEAVY" true
+check "a new state directory is private" '[[ "$(stat -f %Lp "$TMP/private/state")" == 700 ]]' "$(stat -f %Lp "$TMP/private/state")"
+mkdir -p "$TMP/shared"; chmod 755 "$TMP/shared"
+HEAVY_HOME="$TMP/shared" "$HEAVY" true
+check "an existing state directory keeps its mode" '[[ "$(stat -f %Lp "$TMP/shared")" == 755 ]]' "$(stat -f %Lp "$TMP/shared")"
+
 # whatever goes wrong while reading, the command runs as before
 for broken in 'garbage{' '[1,2]' ''; do
   printf '%s' "$broken" >"$sdir/4242.json"

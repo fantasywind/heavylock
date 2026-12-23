@@ -12,8 +12,13 @@ final class ReadDB {
 
     init(_ path: String) throws {
         guard FileManager.default.fileExists(atPath: path) else { throw QueryError.noData }
-        let code = sqlite3_open_v2(path, &h, SQLITE_OPEN_READONLY, nil)
-        guard code == SQLITE_OK else { throw Self.error(code) }
+        try open(path, SQLITE_OPEN_READONLY)
+        // A read-only connection cannot create the -wal and -shm files of a database that has none, as a copy or a
+        // database closed by its last writer. One that may write can; query_only still keeps it from changing data.
+        if sqlite3_exec(h, "SELECT 1 FROM meta LIMIT 0", nil, nil, nil) & 0xff == SQLITE_CANTOPEN {
+            sqlite3_close(h)
+            try open(path, SQLITE_OPEN_READWRITE)
+        }
         sqlite3_busy_timeout(h, 500)
         // redacted(text, cut): the text as it is shown, so a filter cannot tell what is hidden
         sqlite3_create_function(h, "redacted", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, Unmanaged.passUnretained(shown).toOpaque(), { context, _, values in
@@ -33,6 +38,11 @@ final class ReadDB {
     }
 
     deinit { sqlite3_close(h) }
+
+    private func open(_ path: String, _ flags: Int32) throws {
+        let code = sqlite3_open_v2(path, &h, flags, nil)
+        guard code == SQLITE_OK else { throw Self.error(code) }
+    }
 
     private static func error(_ code: Int32) -> QueryError {
         code & 0xff == SQLITE_BUSY || code & 0xff == SQLITE_LOCKED ? .busy : .unreadable
