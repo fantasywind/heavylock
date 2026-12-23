@@ -282,11 +282,11 @@ queue_head() {
 # app/Tests/Fixtures/redaction-cases.tsv, so change them together. The command that runs is never changed.
 
 # what a text has to contain for any rule to apply: most commands never start perl
-REDACT_HINT='token|pass|pwd|secret|credential|cookie|auth|signature|key|dsn|database|://|bearer|basic|sig=|gh[pousr]_|github_pat|sk-|sk_|rk_|whsec_|hf_|ya29|sg\.|dop_v1|hv[sbr]\.|xox|akia|aiza|npm_|glpat|eyj|-----begin|curl|mysql|mariadb|redis-cli|vault'
+HL_REDACT_HINT='token|pass|pwd|secret|credential|cookie|auth|signature|key|dsn|database|://|bearer|basic|sig=|gh[pousr]_|github_pat|sk-|sk_|rk_|whsec_|hf_|ya29|sg\.|dop_v1|hv[sbr]\.|xox|akia|aiza|npm_|glpat|eyj|-----begin|curl|mysql|mariadb|redis-cli|vault'
 suspicious() {
   local hit=1
   shopt -s nocasematch
-  [[ "$1" =~ $REDACT_HINT ]] && hit=0
+  [[ "$1" =~ $HL_REDACT_HINT ]] && hit=0
   shopt -u nocasematch
   return "$hit"
 }
@@ -543,12 +543,12 @@ redact_text() {
   else printf '%s' "$1"; fi
 }
 
-# sets SAFE_CMD: the command as it is stored, redacted while its arguments are still apart
+# sets HL_SAFE_CMD: the command as it is stored, redacted while its arguments are still apart
 safe_command() {
-  SAFE_CMD="$*"
-  suspicious "$SAFE_CMD" || return 0
-  SAFE_CMD="$(redact_perl argv "$@" 2>/dev/null </dev/null)" || SAFE_CMD=""
-  [[ -n "$SAFE_CMD" ]] || SAFE_CMD="${1##*/} •••"
+  HL_SAFE_CMD="$*"
+  suspicious "$HL_SAFE_CMD" || return 0
+  HL_SAFE_CMD="$(redact_perl argv "$@" 2>/dev/null </dev/null)" || HL_SAFE_CMD=""
+  [[ -n "$HL_SAFE_CMD" ]] || HL_SAFE_CMD="${1##*/} •••"
 }
 
 # ---------- classification (shared by hooks and `heavy classify`) ----------
@@ -653,40 +653,40 @@ one_line() {
 
 # a string field of a JSON file, empty when it is missing (plutil prints its errors on stdout)
 # The top-level strings of a session record, from one plutil run.
-session_fields() {   # <file>: sets F_ID, F_SOURCE and F_NAME
+session_fields() {   # <file>: sets HL_F_ID, HL_F_SOURCE and HL_F_NAME
   local line key="" value="" out
-  F_ID=""; F_SOURCE=""; F_NAME=""
+  HL_F_ID=""; HL_F_SOURCE=""; HL_F_NAME=""
   out="$(/usr/bin/plutil -p "$1" 2>/dev/null </dev/null)" || return 1
   while IFS= read -r line; do
     # a line that starts no key continues the value before it
     if [[ "$line" != '  "'*'" => '* && "$line" != "}" ]]; then value+=$'\n'"$line"; continue; fi
     value="${value#\"}"; value="${value%\"}"
-    case "$key" in sessionId) F_ID="$value" ;; nameSource) F_SOURCE="$value" ;; name) F_NAME="$value" ;; esac
+    case "$key" in sessionId) HL_F_ID="$value" ;; nameSource) HL_F_SOURCE="$value" ;; name) HL_F_NAME="$value" ;; esac
     key="${line#  \"}"; key="${key%%\" => *}"; value="${line#*\" => }"
   done <<<"$out"
 }
 read_session() {
   local id="${CLAUDE_CODE_SESSION_ID:-}" dir file="" hits name
-  SESSION_ID=""; SESSION_NAME=""
+  HL_SESSION_ID=""; HL_SESSION_NAME=""
   [[ "$id" =~ ^[A-Za-z0-9-]{1,64}$ ]] || return 0
-  SESSION_ID="$id"
+  HL_SESSION_ID="$id"
   dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
   if [[ "${CLAUDE_PID:-}" =~ ^[0-9]+$ && -f "$dir/$CLAUDE_PID.json" ]]; then
-    session_fields "$dir/$CLAUDE_PID.json" && [[ "$F_ID" == "$id" ]] && file="$dir/$CLAUDE_PID.json"
+    session_fields "$dir/$CLAUDE_PID.json" && [[ "$HL_F_ID" == "$id" ]] && file="$dir/$CLAUDE_PID.json"
   fi
   if [[ -z "$file" ]]; then
     # only *.json: the same directory holds *.key files, which must never be opened
     hits="$(grep -D skip -lF -- "$id" "$dir"/*.json 2>/dev/null </dev/null)"
-    [[ -n "$hits" && "$hits" != *$'\n'* && -f "$hits" ]] && session_fields "$hits" && [[ "$F_ID" == "$id" ]] && file="$hits"
+    [[ -n "$hits" && "$hits" != *$'\n'* && -f "$hits" ]] && session_fields "$hits" && [[ "$HL_F_ID" == "$id" ]] && file="$hits"
   fi
   [[ -n "$file" ]] || return 0
   # a "derived" name is made up from the folder name: not a name the user knows
-  [[ "$F_SOURCE" == derived ]] && return 0
-  name="$F_NAME"
+  [[ "$HL_F_SOURCE" == derived ]] && return 0
+  name="$HL_F_NAME"
   [[ "$name" == *[[:cntrl:]]* ]] && name="$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\037\177')"
   # cut at 120 characters, not bytes, whatever the locale of the caller is
   (( ${#name} > 120 )) && name="$( (LC_ALL=en_US.UTF-8; printf '%s' "${name:0:120}") 2>/dev/null)"
-  SESSION_NAME="$(redact_text "$name")"
+  HL_SESSION_NAME="$(redact_text "$name")"
 }
 
 # a JSON string, or null when empty
@@ -1211,8 +1211,8 @@ read_session
 safe_command "$@"
 t_enq=$(date +%s)
 # line 1 is read by cancel and bump; the other lines describe the job
-(umask 077; printf 'v2 %s\nsession=%s\nsession_name=%s\ncwd=%s\ncmd=%s\n' "$(proc_start "$me")" "$SESSION_ID" \
-  "$(encode_field "$SESSION_NAME")" "$(one_line "$PWD")" "$(one_line "$SAFE_CMD")" >"$ticket")
+(umask 077; printf 'v2 %s\nsession=%s\nsession_name=%s\ncwd=%s\ncmd=%s\n' "$(proc_start "$me")" "$HL_SESSION_ID" \
+  "$(encode_field "$HL_SESSION_NAME")" "$(one_line "$PWD")" "$(one_line "$HL_SAFE_CMD")" >"$ticket")
 watcher=""
 cleanup() {
   [[ -n "$watcher" ]] && kill "$watcher" 2>/dev/null
@@ -1232,8 +1232,8 @@ while :; do
       # pid comes last: a sampler that sees it finds the session and the command already there
       (
         umask 077
-        printf '%s\n%s\n%s\n' "$SESSION_ID" "$SESSION_NAME" "$t_enq" 2>/dev/null >"$holder/session"
-        printf '%s :: %s\n' "$PWD" "$SAFE_CMD" >"$holder/cmd"
+        printf '%s\n%s\n%s\n' "$HL_SESSION_ID" "$HL_SESSION_NAME" "$t_enq" 2>/dev/null >"$holder/session"
+        printf '%s :: %s\n' "$PWD" "$HL_SAFE_CMD" >"$holder/cmd"
         echo "$me" >"$holder/pid"
       )
       since_key="$(stat -f %m "$holder" 2>/dev/null || echo 0)"   # the directory is not touched again
@@ -1246,8 +1246,8 @@ while :; do
 done
 
 t_start=$(date +%s)
-cmd_short="$(printf '%s' "$SAFE_CMD" | tr '\n\t' '  ' | cut -c1-200)"
-log "start pid=$me at=$t_start wait=$((t_start - t_enq))s holders=$((h + 1)) warm=$young cpu=$busy/$NCPU free=${free}% why=$why key=$me-$since_key session=$SESSION_ID session_name=$(encode_field "$SESSION_NAME") cwd=$PWD cmd=$cmd_short"
+cmd_short="$(printf '%s' "$HL_SAFE_CMD" | tr '\n\t' '  ' | cut -c1-200)"
+log "start pid=$me at=$t_start wait=$((t_start - t_enq))s holders=$((h + 1)) warm=$young cpu=$busy/$NCPU free=${free}% why=$why key=$me-$since_key session=$HL_SESSION_ID session_name=$(encode_field "$HL_SESSION_NAME") cwd=$PWD cmd=$cmd_short"
 # run the child in the background so INT/TERM can be forwarded immediately; <&0 keeps stdin
 HEAVY_LOCK_HELD=1 "$@" <&0 &
 child=$!

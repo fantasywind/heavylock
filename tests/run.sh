@@ -597,6 +597,12 @@ printf '#!/bin/sh\nexit 1\n' >"$TMP/no-chmod/chmod"; /bin/chmod +x "$TMP/no-chmo
 out="$(PATH="$TMP/no-chmod:$PATH" HEAVY_HOME="$TMP/kept" "$HEAVY" sh -c 'echo ran; exit 7' 2>"$TMP/err")"; rc=$?
 check "a directory that cannot be narrowed changes nothing for the command" '[[ "$out" == ran && $rc == 7 && ! -s "$TMP/err" && "$(stat -f %Lp "$TMP/kept")" == 755 ]]' "rc=$rc $(cat "$TMP/err")"
 
+# the names heavy uses for itself must not leak into the command's exported variables
+names=(SESSION_ID SESSION_NAME SAFE_CMD F_ID F_NAME F_SOURCE REDACT_HINT)
+show='for n in SESSION_ID SESSION_NAME SAFE_CMD F_ID F_NAME F_SOURCE REDACT_HINT; do printenv "$n"; done'
+out="$(for n in "${names[@]}"; do export "$n=mine-$n"; done; CLAUDE_CODE_SESSION_ID="$sid" "$HEAVY" sh -c "$show")"
+check "exported variables reach the command unchanged" '[[ "$out" == "$(printf "mine-%s\n" "${names[@]}")" ]]' "$out"
+
 # whatever goes wrong while reading, the command runs as before
 for broken in 'garbage{' '[1,2]' ''; do
   printf '%s' "$broken" >"$sdir/4242.json"
