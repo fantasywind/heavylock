@@ -184,6 +184,7 @@ exclude pnpm[[:space:]]+test:smoke
 
 - `heavy usage --json [--pid <pid>]`: `cpu` and `rss` of each running job (or one pid).
 - `heavy events --json [--limit <n>]`: the last n log entries (default 100) as a JSON array.
+- `heavy stats --json [--range now|1h|24h|7d]`, `heavy history --json [options]`, `heavy show --json <key>`: what ran, for whom, how long it waited and what it used. They need `heavyd` 0.4.0 or later and answer errors as JSON too; examples of every answer are in `app/Tests/Fixtures/cli/`. To run a program that is itself called `stats`, `history` or `show`, use `heavy -- stats`.
 - `heavy config --json`, `heavy config set <KEY> <value>`: read or write the settings above.
 - `heavy bump <pid>`: move a queued job to the head of the queue. `heavy cancel <pid>`: drop a queued job and stop its waiting `heavy`.
 
@@ -200,11 +201,15 @@ Other commands: `heavy status [--json]`, `heavy classify "<cmd>"`, `heavy versio
   It turns orange when a job has waited over a minute and red after ten.
 - **Panel**: a status line saying why something waits (when memory is the reason it also names the largest process, e.g. `Memory pressure · fseventsd 11.6 GB`), 30-minute machine charts, last-hour statistics, every running and queued job, and 24-hour usage per project. Usage shows core-hours, runs, average wait, and *missed* (heavy commands an agent ran outside the gate, from the L2/L4 hooks). Hover a project for a 24-hour timeline of its jobs (queue time, failures) over faint bars of the project's average cores per 15 minutes, and its most frequent commands. Nothing moves on its own while the panel is open. Rows keep their place and only the numbers update.
 - **Detail**: hover a job to see its CPU and memory over its whole run.
-- **Cost**: it samples once a second through system APIs (no `ps` spawning). That uses about 1.5 % of one core, 0.1 % of a 16-core machine. History is kept in SQLite: per-job samples 3 days, machine samples 7 days, jobs and events 90 days.
+- **Cost**: it samples once a second through system APIs (no `ps` spawning). That uses about 1.5 % of one core, 0.1 % of a 16-core machine. History is kept in SQLite: per-job and machine samples 7 days, jobs and events 90 days.
 
 ## Privacy
 
-Everything stays on your Mac. The log and history contain working directories and command lines. There is no telemetry. Network access happens in two cases only: Sparkle's update check (release builds; can be turned off in Settings), and the `claude plugin` commands when you choose to install the plugin.
+Everything stays on your Mac. The log and history contain working directories and command lines and, for jobs started from Claude Code, the session's id and name. Job records and events are kept 90 days, samples 7 days; the log and database are readable by your user only. There is no telemetry and nothing is uploaded.
+
+Likely secrets are replaced by `•••` before a command is stored, and again when it is shown: values of options, variables, headers and URL parameters whose name says token, password, secret, key, cookie or authorization, user and password in URLs, and well-known token formats. This is pattern matching, not a guarantee. Short options (`-p secret`, `-u user:pass`) and secrets with no name and no known format are not recognised, the running process's arguments remain visible to `ps`, and lines written by earlier versions stay in the log and database as typed until they expire. Pass secrets through the environment or a file rather than on the command line.
+
+Network access happens in two cases only: Sparkle's update check (release builds; can be turned off in Settings), and the `claude plugin` commands when you choose to install the plugin.
 
 ## Development
 

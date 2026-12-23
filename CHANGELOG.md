@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `heavy stats`, `heavy history` and `heavy show` (JSON, answered by `heavyd` 0.4.0).
+- Jobs record the Claude Code session that started them; `heavy status --json` adds `key`, `session_id` and `session_name`, and lists `cwd`, `cmd` and session of queued jobs.
+- heavyd keeps one row per job with its queue time, run time and exit code, and samples memory pressure, swap, free disk space and thermal state.
+
+### Changed
+
+- `stats`, `history` and `show` are now subcommands of `heavy`: run a program of that name with `heavy -- <name>`.
+- Job samples are kept 7 days (was 3).
+- `heavy.log` and `stats.db` are readable by the owner only.
+
+### Security
+
+- Likely secrets are redacted before commands are stored, and in everything that shows them. Earlier records stay as written until they expire.
+
+### Fixed
+
+- Commands such as `env CI=1 npx vitest run` are labelled by their tool.
+
 ## 0.3.2 — 2026-12-19
 
 ### Added
