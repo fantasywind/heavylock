@@ -51,7 +51,7 @@ brew trust fantasywind/heavylock     # 較新版的 Homebrew 要求先信任第�
 brew install --cask heavylock
 ```
 
-`heavy` 會連結到 Homebrew 的 `bin`。App 透過 Sparkle 自動更新，也可以用 `brew upgrade`。
+`heavy` 和 `heavyd` 會連結到 Homebrew 的 `bin`；`heavyd` 本體在 `HeavyLock.app/Contents/MacOS`。執行 `heavy daemon install` 可讓它以 launchd agent 常駐（`io.github.fantasywind.heavylock.heavyd`，socket 在 `~/.local/state/heavylock/heavyd.sock`）；常駐期間 App 只顯示它的狀態。App 透過 Sparkle 自動更新，也可以用 `brew upgrade`。
 
 ### 直接下載
 
@@ -180,6 +180,14 @@ exclude pnpm[[:space:]]+test:smoke
 
 `heavy status` 列出執行中與排隊中的工作；有工作在排隊時會多一行等待原因，例如 `waiting: memory pressure (level 2), swap 8.5/9.2 GB`。加上 `--json` 時，`blocked_by` 以固定代號列出原因：`max-jobs`、`cpu`、`low-memory`、`memory-pressure`（沒有被擋住時為空陣列）。執行超過 `STUCK_SECS` 的工作會標示 `stuck: over 2h00m, not counted towards MIN; stop it with: kill -TERM <pid>`；加上 `--json` 時每個執行中的工作有 `"stuck":true|false`，最上層有 `stuck_secs`。
 
+`heavy status --json` 還會回報每個執行中工作的 `cwd`、`cpu`（百分比）與 `rss`（KB，整棵程序樹）。其他給程式讀與控制用的指令：
+
+- `heavy usage --json [--pid <pid>]`：每個執行中工作（或指定 pid）的 `cpu` 與 `rss`。
+- `heavy events --json [--limit <n>]`：最後 n 筆紀錄（預設 100），輸出成 JSON 陣列。
+- `heavy stats --json --range now|1h|24h|7d`、`heavy history --json [options]`、`heavy show --json <key>`：跑了什麼、為誰跑、等了多久、用了多少資源。需要 `heavyd` 0.4.0 以上，錯誤也以 JSON 回應；每種回應的範例在 `app/Tests/Fixtures/cli/`。要執行本身就叫 `stats`、`history`、`show` 的程式，請寫 `heavy -- stats`。
+- `heavy config --json`、`heavy config set <KEY> <value>`：讀寫上面的設定。
+- `heavy bump <pid>`：把排隊中的工作移到佇列最前面。`heavy cancel <pid>`：移除排隊中的工作並結束等待它的 `heavy`。
+
 其他指令：`heavy status [--json]`、`heavy classify "<指令>"`、`heavy version`。
 
 ## 選單列 App
@@ -200,11 +208,11 @@ exclude pnpm[[:space:]]+test:smoke
   面板開著時，畫面不會自己跳動：每一列都留在原位，只有數字會更新。
 - **詳細面板**：滑到某個工作上，可以看到它從開始到現在的 CPU 與記憶體曲線。
 - **資源成本**：每秒透過系統 API 取樣一次，不會另外啟動 `ps`，約占一顆核心的 1.5%，換算 16 核的機器約 0.1%。
-- **歷史紀錄**：存在 SQLite，各工作的取樣保留 3 天，整機取樣 7 天，工作與事件 90 天。
+- **歷史紀錄**：存在 SQLite，各工作與整機的取樣保留 7 天，工作與事件 90 天。
 
 ## 隱私
 
-所有資料都留在你的 Mac 上。紀錄和歷史裡包含工作目錄與指令內容；由 Claude Code 啟動的工作還包含 session 的 id 與名稱。工作紀錄與事件保留 90 天、取樣保留 7 天，紀錄檔與資料庫只有你的帳號讀得到。不做任何遙測，也不上傳任何東西。
+所有資料都留在你的 Mac 上。紀錄和歷史裡包含工作目錄與指令內容；由 Claude Code 啟動的工作還包含 session 的 id 與名稱。工作紀錄與事件保留 90 天、取樣保留 7 天，狀態目錄的權限是 700（屬於你而權限較寬時會收緊），紀錄檔與資料庫只有你的帳號讀得到。不做任何遙測，也不上傳任何東西。
 
 指令在寫入前會把疑似機密換成 `•••`，顯示時再處理一次；實際執行的指令完全不會被改動。辨識得到的範圍：
 

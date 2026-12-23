@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-23
 
 ### Added
 
@@ -12,7 +12,7 @@
 
 - `stats`, `history` and `show` are now subcommands of `heavy`: run a program of that name with `heavy -- <name>`.
 - Job samples are kept 7 days (was 3).
-- `heavy.log` and `stats.db` are readable by the owner only.
+- `heavy.log` and `stats.db` are readable by the owner only. The state directory is mode 700 whether the CLI, the app or heavyd creates it, and an existing wider one of yours is narrowed; the command that runs keeps its umask.
 
 ### Security
 
@@ -23,6 +23,8 @@
 - Commands such as `env CI=1 npx vitest run` are labelled by their tool.
 - Job times no longer depend on the time zone of the calling shell: `heavy.log` lines carry `at=<epoch>` (also in `heavy events --json`). A job run with another `TZ` could stop `heavy stats` for 24 hours and 7 days with a crash. Times that were stored wrong are restored from the run time where possible, otherwise the job ends where it was last sampled; lines of earlier versions only have local time, so their jobs can be off by the zone difference.
 - Jobs imported by an older version after a downgrade are no longer skipped on the next upgrade.
+- A database without its `-wal` and `-shm` files can be queried.
+- A fifo among Claude Code's session files can no longer block a job from starting.
 
 ## 0.3.2 — 2026-12-19
 
