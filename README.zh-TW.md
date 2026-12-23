@@ -204,7 +204,17 @@ exclude pnpm[[:space:]]+test:smoke
 
 ## 隱私
 
-所有資料都留在你的 Mac 上。紀錄和歷史裡包含工作目錄與指令內容，不做任何遙測。只有兩種情況會連網：Sparkle 檢查更新（僅正式版，可在設定裡關閉），以及你選擇安裝 plugin 時執行的 `claude plugin` 指令。
+所有資料都留在你的 Mac 上。紀錄和歷史裡包含工作目錄與指令內容；由 Claude Code 啟動的工作還包含 session 的 id 與名稱。工作紀錄與事件保留 90 天、取樣保留 7 天，紀錄檔與資料庫只有你的帳號讀得到。不做任何遙測，也不上傳任何東西。
+
+指令在寫入前會把疑似機密換成 `•••`，顯示時再處理一次；實際執行的指令完全不會被改動。辨識得到的範圍：
+
+- **依名稱**：名稱表明是 token、密碼、secret、key、cookie 或授權資訊的選項（`--token`、`--api-key`、`--signing-key`、`--pass`、`-password`、`-storepass`）、變數（`TOKEN=`、`KEY=`、`PASS=`）、標頭（`Authorization:`、`Cookie:`、`X-Auth-Key:`、`apikey:`）、`password: …`、URL 參數與 JSON 字串欄位。`PWD=/路徑`、`--pwd ./路徑` 保留原樣。
+- **依工具**：`curl -u`／`--user`／`--proxy-user`／`-b name=value`、`mysql -p…`、`sshpass -p`、`redis-cli -a`、`-passin pass:…`、`aws configure set` 與 `npm config set` 設定機密時、`vault login`。
+- **依格式**：URL 裡的帳號密碼、Slack webhook 網址、私鑰區塊，以及開頭是 `ghp_`、`github_pat_`、`sk-`、`sk_live_`、`sk_test_`、`whsec_`、`xox…-`、`AKIA`、`AIza`、`ya29.`、`SG.`、`npm_`、`glpat-`、`dop_v1_`、`hf_`、`eyJ` 的 token。
+
+這是樣式比對，不保證抓得到。沒有可辨識名稱、也不是已知格式的機密會照原樣留下，例如位置參數，或上面沒列到的工具的短選項。指令的引號資訊已經遺失時（舊版寫下的紀錄、hook 紀錄、`bash -c` 的腳本），含空白的值可能只遮到一部分，或遮得比值本身多；不是機密的內容也可能被遮掉。執行中程序的參數用 `ps` 仍然看得到；舊版寫下的內容在過期前仍以原文留在紀錄與資料庫裡。機密請用環境變數或檔案傳入，不要寫在指令列上。
+
+只有兩種情況會連網：Sparkle 檢查更新（僅正式版，可在設定裡關閉），以及你選擇安裝 plugin 時執行的 `claude plugin` 指令。
 
 ## 開發
 

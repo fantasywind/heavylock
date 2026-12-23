@@ -143,7 +143,7 @@ final class JobStoreTests: XCTestCase {
         XCTAssertEqual(start.sessionName, "a b=c")
         XCTAssertTrue(JobStore.apply(db, [start, short, end], live: [], project: project))
         XCTAssertEqual(jobs(), ["30-7000|7000|-|6995|-|-|app|the complete command",
-                                "30-7100|7100|7101|7100|1|2|app|true key=9-9 rc=7"])
+                                "30-7100|7100|7101|7100|1|2|app|true key=•••"])
         let sessions = db.rows("SELECT session_id, session_name FROM tasks ORDER BY started").map { $0.map { $0 as? String ?? "-" } }
         XCTAssertEqual(sessions, [["abc", "a b=c"], ["", "-"]], "no session id is not the same as not recorded")
     }

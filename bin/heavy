@@ -273,7 +273,7 @@ queue_head() {
 # app/Tests/Fixtures/redaction-cases.tsv, so change them together. The command that runs is never changed.
 
 # what a text has to contain for any rule to apply: most commands never start perl
-REDACT_HINT='token|pass|pwd|secret|credential|cookie|auth|key|dsn|database|://|bearer|basic|sig=|gh[pousr]_|github_pat|sk-|xox|akia|aiza|npm_|glpat|eyj|-----begin'
+REDACT_HINT='token|pass|pwd|secret|credential|cookie|auth|signature|key|dsn|database|://|bearer|basic|sig=|gh[pousr]_|github_pat|sk-|sk_|rk_|whsec_|hf_|ya29|sg\.|dop_v1|xox|akia|aiza|npm_|glpat|eyj|-----begin|curl|mysql|mariadb|redis-cli|vault'
 suspicious() {
   local hit=1
   shopt -s nocasematch
@@ -290,35 +290,78 @@ redact_perl() {
 use strict;
 my $M = "\xe2\x80\xa2" x 3;
 my $MQ = quotemeta $M;
-my $HEADERS = qr/(?:proxy-)?authorization|set-cookie|cookie|x-api-key|api-key|(?:[A-Za-z0-9]+-)+(?:token|secret|auth|api-key|apikey)/i;
+my $HEADERS = qr/(?:proxy-)?authorization|set-cookie|cookie|x-api-key|api-key|x-apikey|apikey|(?:[A-Za-z0-9]+-)+(?:token|secret|auth|api-key|apikey|auth-key|access-key|secret-key)/i;
+my $SINGLE = qr/-(?:password|passwd|passphrase|token|secret)|--?(?:src|dest)?(?:store|key)pass/;
+my $SETTINGS = qr/[^ \t\n]*(?:secret_access_key|session_token|_authToken|_auth|_password)/;
+my $PASSWORDS = qr/passw(?:or)?d|passphrase/i;
+my $PATHS = qr/^["']?[\/~.\$]/;
+my $WORD = qr/^[^ \t\n]+/;
+# flags that carry a secret only for one tool: [tool, flag, what the value looks like, only the first]
+sub tool_name { my $n = shift; return qr/(?<![A-Za-z0-9_.-])(?:$n)(?=[ \t])/ }
+my @TOOLS = (
+  [tool_name(qr/curl/), qr/(?<=[ \t])(?:-[A-Za-z#]*?[uU][ \t]*|--(?:proxy-)?user(?:=|[ \t]+))/, qr/^(?:"[^"\n]*:|'[^'\n]*:|[^ \t\n"':]*:)/, 0],
+  [tool_name(qr/curl/), qr/(?<=[ \t])-[A-Za-z#]*?b[ \t]*/, qr/^(?:"[^"\n]*=|'[^'\n]*=|[^ \t\n"'=]*=)/, 0],
+  [tool_name(qr/mysql[a-z]*|mariadb[a-z-]*/), qr/(?<=[ \t])-p(?=[^ \t])/, undef, 0],
+  [tool_name(qr/sshpass/), qr/(?<=[ \t])-p[ \t]*/, undef, 1],
+  [tool_name(qr/redis-cli/), qr/(?<=[ \t])-a[ \t]+/, undef, 0],
+  [tool_name(qr/vault/), qr/^[ \t]+login(?:[ \t]+-[^ \t\n]+)*[ \t]+(?=[^- \t\n][^= \t\n]*(?:[ \t\n]|$))/, undef, 1],
+);
 
 sub secret {
   my ($name, $variable) = @_;
-  return 0 if $name =~ /^no[-_]|[-_](?:file|path|dir|type|method|mode|provider|stdin|limit|count|ttl|timeout|length|sock)$/i;
+  return 0 if $name =~ /^(?:no|ask)[-_]|[-_](?:file|path|dir|type|method|mode|provider|stdin|limit|count|ttl|timeout|length|sock)$/i;
+  return 0 if $name =~ /(?:cache|sort|primary|foreign|partition|public|routing|group|row|hash|range|unique|index|shard|idempotency|map|object|order|dedup|project)[-_]?keys?$|(?:one|two|single|multi|first|second)[-_]?pass$/i;
   (my $rest = $name) =~ s/(?:max|min|num|total|thinking|budget|output|input|prompt|completion)[-_]?tokens|tokenizers?|author(?!iz)//gi;
-  return 1 if $rest =~ /token|secret|passw(?:or)?d|passphrase|credential|cookie|api[-_]?key|access[-_]?key|private[-_]?key|auth|database[-_]?url|dsn/i;
+  return 1 if $rest =~ /token|secret|passw(?:or)?d|passphrase|credential|cookie|api[-_]?key|access[-_]?key|private[-_]?key|auth|database[-_]?url|dsn|(?:^|[-_.])(?:key|pass|pwd)$/i;
+  return 1 if $name =~ /[a-z0-9](?:Key|Pass)$/;
   return $variable && $name =~ /_(?:key|pwd|pass)(?![A-Za-z])/i;
 }
 
+# "PWD=/srv/app" and "--pwd ./x" name a directory, not a password
+sub directory { my ($name, $value) = @_; return lc($name) eq "pwd" && $value =~ $PATHS }
+
 # hides what follows each match of the prefix that the callback accepts; the callback returns the value pattern
 sub hide_values {
-  my ($text, $prefix, $wanted) = @_;
+  my ($text, $prefix, $wanted, $limit) = @_;
   my ($out, $copied) = ("", 0);
   my @found;
   push @found, [$-[0], $+[0], defined $1 ? $1 : "", defined $2 ? $2 : ""] while $text =~ /$prefix/g;
   for (@found) {
     my ($at, $start, $one, $two) = @$_;
+    last if defined $limit && $limit <= 0;
     next if $at < $copied || $start >= length $text;
     my ($value, $bounded) = $wanted->($text, $at, $start, $one, $two);
     next unless $value;
     my $rest = substr($text, $start);
-    next if $rest =~ /^$MQ(?=$|[\s"'&#,])/;
+    # hidden already: still the first one, for a limit
+    if ($rest =~ /^$MQ(?=$|[\s"'&#,\\])/) { $limit-- if defined $limit; next }
     my $length = 0;
     if (!$bounded && $rest =~ /^(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$))/) { $length = $+[0] }
     elsif ($rest =~ /$value/) { $length = $+[0] }
     next unless $length;
     $out .= substr($text, $copied, $start - $copied) . $M;
     $copied = $start + $length;
+    $limit-- if defined $limit;
+  }
+  return $out . substr($text, $copied);
+}
+
+# from a tool's name to the end of that command
+sub hide_tool_values {
+  my ($text, $tool, $flag, $shape, $once) = @_;
+  my ($out, $copied) = ("", 0);
+  my @found;
+  push @found, $+[0] while $text =~ /$tool/g;
+  for my $start (@found) {
+    next if $start < $copied;
+    my $tail = substr($text, $start);
+    my $end = $tail =~ /[ \t](?:&&|\|\|?|;)[ \t]|\n/ ? $start + $-[0] : length $text;
+    my $segment = substr($text, $start, $end - $start);
+    $out .= substr($text, $copied, $start - $copied) . hide_values($segment, $flag, sub {
+      return () if defined $shape && substr($_[0], $_[2]) !~ $shape;
+      return ($WORD, 0);
+    }, $once ? 1 : undef);
+    $copied = $end;
   }
   return $out . substr($text, $copied);
 }
@@ -328,12 +371,20 @@ sub flat {
   # quoting is lost, so a value may have had blanks: everything up to the next option
   my $next = qr/^(?:(?!\s+-)[^\n])+/;
   $t =~ s/-----BEGIN [A-Z0-9 ]*KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*KEY-----|$)/$M/g;
-  $t = hide_values($t, qr/(?<![A-Za-z0-9_-])(?:$HEADERS)["']?[ \t]*:[ \t]*/i, sub {
-    my $before = $_[1] > 0 ? substr($_[0], $_[1] - 1, 1) : "";
-    return (qr/^[^"\n]+/, 1) if $before eq '"';
-    return (qr/^[^'\n]+/, 1) if $before eq "'";
-    return ($next, 0);
-  });
+  $t =~ s/(hooks\.slack(?:-gov)?\.com\/(?:services|triggers|workflows)\/)(?!$MQ)[^\s"'?#\\]+/$1$M/gi;
+  for (['(?<!\\\\)"([A-Za-z0-9_.-]+)"[ \t]*:[ \t]*"', qr/^(?:\\.|[^"\\\n])+/],
+       ['\\\\"([A-Za-z0-9_.-]+)\\\\"[ \t]*:[ \t]*\\\\"', qr/^(?:(?!\\")[^\n])+/]) {
+    my ($name, $value) = @$_;
+    $t = hide_values($t, qr/$name/, sub { secret($_[3], 0) ? ($value, 1) : () });
+  }
+  for my $name (qr/(?<![A-Za-z0-9_-])(?:$HEADERS)["']?[ \t]*:[ \t]*/i, qr/(?<![A-Za-z0-9_.-])(?:password|passwd|passphrase)[ \t]*:[ \t]+/i) {
+    $t = hide_values($t, $name, sub {
+      my $before = $_[1] > 0 ? substr($_[0], $_[1] - 1, 1) : "";
+      return (qr/^[^"\n]+/, 1) if $before eq '"';
+      return (qr/^[^'\n]+/, 1) if $before eq "'";
+      return ($next, 0);
+    });
+  }
   $t =~ s/((?:^|[^A-Za-z0-9_])(?:Bearer|bearer|Basic)[ \t]+)(?!$MQ)[A-Za-z0-9._~+\/=-]{6,}/$1$M/g;
   $t =~ s/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\/\s"']+\@/$1$M\@/g;
   $t =~ s/([A-Za-z][A-Za-z0-9+.-]*:\/\/)(?!$MQ)[^\/\s"':\@]*:(?![0-9]*(?:[\/\s"']|$))[^\/"'\n]*\@/$1$M\@/g;
@@ -341,25 +392,70 @@ sub flat {
   $t = hide_values($t, qr/(?<![A-Za-z0-9_-])--([A-Za-z][A-Za-z0-9_-]*)(=|[ \t]+)/, sub {
     my ($text, $at, $start, $name, $separator) = @_;
     return () unless secret($name, 0);
-    return () if $separator ne "=" && substr($text, $start, 1) eq "-";
+    return () if directory($name, substr($text, $start));
+    # after a blank, a word starting with "-" is the next option, not a value; a password may be one
+    return () if $separator ne "=" && substr($text, $start, 1) eq "-" && $name !~ $PASSWORDS;
     return ($next, 0);
   });
-  $t = hide_values($t, qr/(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_.-]*)=/, sub { secret($_[3], 1) ? ($next, 0) : () });
-  $t =~ s/\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}|xox[a-z]-[A-Za-z0-9-]+|AKIA[0-9A-Z]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,2})/$M/g;
+  $t = hide_values($t, qr/(?<![A-Za-z0-9_-])($SINGLE)[ \t]+/, sub {
+    my ($text, $at, $start, $name) = @_;
+    return () if substr($text, $start, 1) eq "-" && $name !~ $PASSWORDS;
+    return ($next, 0);
+  });
+  $t = hide_values($t, qr/(?<![A-Za-z0-9_-])--?pass(?:in|out)?[ \t]+["']?pass:/, sub { ($WORD, 0) });
+  $t = hide_values($t, qr/(?<![A-Za-z0-9_-])config(?:ure)?[ \t]+set[ \t]+$SETTINGS[ \t]+/, sub { ($WORD, 0) });
+  $t = hide_tool_values($t, @$_) for @TOOLS;
+  $t = hide_values($t, qr/(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_.-]*)=/, sub {
+    secret($_[3], 1) && !directory($_[3], substr($_[0], $_[2])) ? ($next, 0) : ()
+  });
+  $t =~ s/\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}|[sr]k_(?:live|test)_[A-Za-z0-9]+|whsec_[A-Za-z0-9+\/=]+|hf_[A-Za-z0-9]{16,}|ya29\.[A-Za-z0-9_-]+|SG\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]+|dop_v1_[A-Za-z0-9]+|xox[a-z]-[A-Za-z0-9-]+|AKIA[0-9A-Z]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,2})/$M/g;
   return $t;
 }
 
 sub arguments {
   my @out;
-  my $pending = 0;
+  # what the next argument is, after a flag that announces a secret
+  my ($pending, $tool, @before) = ("", "", "", "");
   for my $a (@_) {
-    if ($pending) {
-      $pending = 0;
-      if ($a !~ /^--/) { push @out, $M; next }
+    my @previous = @before;
+    @before = ($previous[1], $a);
+    my $wanted = $pending;
+    $pending = "";
+    if ($wanted eq "any"
+        || ($wanted eq "value" && $a !~ /^--/)
+        || ($wanted eq "directory" && $a !~ /^--/ && $a !~ $PATHS)
+        || (($wanted eq ":" || $wanted eq "=") && index($a, $wanted) >= 0)) { push @out, $M; next }
+    if ($wanted eq "pass" && $a =~ /^pass:/) { push @out, "pass:$M"; next }
+    if ($a =~ /^--([A-Za-z][A-Za-z0-9_-]*)\z/ && secret($1, 0)) {
+      my $name = $1;
+      $pending = lc($name) eq "pwd" ? "directory" : $name =~ $PASSWORDS ? "any" : "value";
+      push @out, $a; next;
     }
-    if ($a =~ /^--([A-Za-z][A-Za-z0-9_-]*)\z/ && secret($1, 0)) { $pending = 1; push @out, $a }
-    elsif ($a =~ /^(--([A-Za-z][A-Za-z0-9_-]*)=)./s && secret($2, 0)) { push @out, "$1$M" }
-    elsif ($a =~ /^(([A-Za-z_][A-Za-z0-9_.-]*)=)./s && secret($2, 1)) { push @out, "$1$M" }
+    if ($a =~ /^(?:$SINGLE)\z/) { $pending = $a =~ $PASSWORDS ? "any" : "value"; push @out, $a; next }
+    if ($a =~ /^--?pass(?:in|out)?\z/) { $pending = "pass"; push @out, $a; next }
+    if ($previous[0] =~ /^config(?:ure)?\z/ && $previous[1] eq "set" && $a =~ /^$SETTINGS\z/) { $pending = "any"; push @out, $a; next }
+    if ($tool eq "curl") {
+      if ($a =~ /^(?:-[A-Za-z#]*[uU]|--(?:proxy-)?user)\z/) { $pending = ":"; push @out, $a; next }
+      if ($a =~ /^-[A-Za-z#]*b\z/) { $pending = "="; push @out, $a; next }
+      if ($a =~ /^(-[A-Za-z#]*?[uU]|--(?:proxy-)?user=)(?=[^ \t]*:)./s) { push @out, "$1$M"; next }
+    } elsif ($tool eq "mysql") {
+      if ($a =~ /^-p./s) { push @out, "-p$M"; next }
+    } elsif ($tool eq "sshpass") {
+      # its own -p only: the command it runs may have one too
+      if ($a eq "-p") { $pending = "any"; $tool = ""; push @out, $a; next }
+      if ($a =~ /^-p/) { $tool = ""; push @out, "-p$M"; next }
+    } elsif ($tool eq "redis-cli") {
+      if ($a eq "-a") { $pending = "any"; push @out, $a; next }
+    } elsif ($tool eq "vault") {
+      if ($a eq "login") { $tool = "vault login"; push @out, $a; next }
+    } elsif ($tool eq "vault login") {
+      if ($a !~ /^-/ && $a !~ /=/) { $tool = ""; push @out, $M; next }
+    }
+    (my $base = $a) =~ s{.*/(?=.)}{}s;
+    if ($base =~ /^(?:curl|sshpass|redis-cli|vault)\z/) { $tool = $base }
+    elsif ($base =~ /^(?:mysql[a-z]*|mariadb[a-z-]*)\z/) { $tool = "mysql" }
+    if ($a =~ /^(--([A-Za-z][A-Za-z0-9_-]*)=)(.)/s && secret($2, 0) && !directory($2, substr($a, $-[3]))) { push @out, "$1$M" }
+    elsif ($a =~ /^(([A-Za-z_][A-Za-z0-9_.-]*)=)(.)/s && secret($2, 1) && !directory($2, substr($a, $-[3]))) { push @out, "$1$M" }
     elsif ($a =~ /^(\s*(?:$HEADERS)[ \t]*:[ \t]*)./is) { push @out, "$1$M" }
     else { push @out, flat($a) }
   }
@@ -372,7 +468,10 @@ elsif ($mode eq "text") { local $/; my $t = <STDIN>; print flat($t) if defined $
 else {
   while (my $line = <STDIN>) {
     chomp $line;
-    print $line =~ /^(.*?) cmd=(.*)$/s ? flat($1) . " cmd=" . flat($2) : flat($line), "\n";
+    my ($head, $cmd) = $line =~ /^(.*?) cmd=(.*)$/s ? ($1, $2) : ($line);
+    # the job key of a log line is not a secret, whatever its name says
+    $head = $head =~ /^((?:(?! cwd=).)*?) key=(\d+-\d+)(?![^ ])(.*)$/s ? flat($1) . " key=$2" . flat($3) : flat($head);
+    print $head, defined $cmd ? " cmd=" . flat($cmd) : "", "\n";
   }
 }
 PERL

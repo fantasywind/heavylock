@@ -207,7 +207,13 @@ Other commands: `heavy status [--json]`, `heavy classify "<cmd>"`, `heavy versio
 
 Everything stays on your Mac. The log and history contain working directories and command lines and, for jobs started from Claude Code, the session's id and name. Job records and events are kept 90 days, samples 7 days; the log and database are readable by your user only. There is no telemetry and nothing is uploaded.
 
-Likely secrets are replaced by `•••` before a command is stored, and again when it is shown: values of options, variables, headers and URL parameters whose name says token, password, secret, key, cookie or authorization, user and password in URLs, and well-known token formats. This is pattern matching, not a guarantee. Short options (`-p secret`, `-u user:pass`) and secrets with no name and no known format are not recognised, the running process's arguments remain visible to `ps`, and lines written by earlier versions stay in the log and database as typed until they expire. Pass secrets through the environment or a file rather than on the command line.
+Likely secrets are replaced by `•••` before a command is stored, and again when it is shown. The command that runs is never changed. What is recognised:
+
+- **By name**: values of options (`--token`, `--api-key`, `--signing-key`, `--pass`, `-password`, `-storepass`), variables (`TOKEN=`, `KEY=`, `PASS=`), headers (`Authorization:`, `Cookie:`, `X-Auth-Key:`, `apikey:`), `password: …`, URL parameters and JSON string fields whose name says token, password, secret, key, cookie or authorization. `PWD=/path` and `--pwd ./path` are left as they are.
+- **By tool**: `curl -u` / `--user` / `--proxy-user` / `-b name=value`, `mysql -p…`, `sshpass -p`, `redis-cli -a`, `-passin pass:…`, `aws configure set` and `npm config set` of a secret, `vault login`.
+- **By shape**: user and password in URLs, Slack webhook URLs, private key blocks, and tokens starting `ghp_`, `github_pat_`, `sk-`, `sk_live_`, `sk_test_`, `whsec_`, `xox…-`, `AKIA`, `AIza`, `ya29.`, `SG.`, `npm_`, `glpat-`, `dop_v1_`, `hf_` or `eyJ`.
+
+This is pattern matching, not a guarantee. A secret with no telling name and no known format stays visible, such as a positional argument or a short option of a tool not listed above. When the quoting of a command is no longer known (lines of earlier versions, hook lines, `bash -c` scripts), a value with blanks can be hidden only in part, or more than the value is hidden. It can also hide things that are not secret. The running process's arguments remain visible to `ps`, and lines written by earlier versions stay in the log and database as typed until they expire. Pass secrets through the environment or a file rather than on the command line.
 
 Network access happens in two cases only: Sparkle's update check (release builds; can be turned off in Settings), and the `claude plugin` commands when you choose to install the plugin.
 

@@ -186,3 +186,195 @@ flat	x eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig-_1 y	x ••• y
 argv	true␟eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig-_1	true •••
 flat	run -----BEGIN RSA PRIVATE KEY----- abc -----END RSA PRIVATE KEY----- end	run ••• end
 flat	run -----BEGIN PRIVATE KEY----- cut	run •••
+argv	true␟tool␟--key␟s3cr3t␟--v	true tool --key ••• --v
+flat	tool --key s3cr3t --v	tool --key ••• --v
+argv	true␟tool␟--key=s3cr3t	true tool --key=•••
+flat	tool --key=s3cr3t	tool --key=•••
+argv	true␟tool␟--signing-key␟s3cr3t␟--v	true tool --signing-key ••• --v
+flat	tool --signing-key s3cr3t --v	tool --signing-key ••• --v
+argv	true␟tool␟--signing-key=s3cr3t	true tool --signing-key=•••
+flat	tool --signing-key=s3cr3t	tool --signing-key=•••
+argv	true␟tool␟--encryption-key␟s3cr3t␟--v	true tool --encryption-key ••• --v
+flat	tool --encryption-key s3cr3t --v	tool --encryption-key ••• --v
+argv	true␟tool␟--encryption-key=s3cr3t	true tool --encryption-key=•••
+flat	tool --encryption-key=s3cr3t	tool --encryption-key=•••
+argv	true␟tool␟--secret-key␟s3cr3t␟--v	true tool --secret-key ••• --v
+flat	tool --secret-key s3cr3t --v	tool --secret-key ••• --v
+argv	true␟tool␟--secret-key=s3cr3t	true tool --secret-key=•••
+flat	tool --secret-key=s3cr3t	tool --secret-key=•••
+argv	true␟tool␟--signingKey␟s3cr3t␟--v	true tool --signingKey ••• --v
+flat	tool --signingKey s3cr3t --v	tool --signingKey ••• --v
+argv	true␟tool␟--signingKey=s3cr3t	true tool --signingKey=•••
+flat	tool --signingKey=s3cr3t	tool --signingKey=•••
+argv	true␟tool␟--pass␟s3cr3t␟--v	true tool --pass ••• --v
+flat	tool --pass s3cr3t --v	tool --pass ••• --v
+argv	true␟tool␟--pass=s3cr3t	true tool --pass=•••
+flat	tool --pass=s3cr3t	tool --pass=•••
+argv	true␟tool␟--db-pass␟s3cr3t␟--v	true tool --db-pass ••• --v
+flat	tool --db-pass s3cr3t --v	tool --db-pass ••• --v
+argv	true␟tool␟--db-pass=s3cr3t	true tool --db-pass=•••
+flat	tool --db-pass=s3cr3t	tool --db-pass=•••
+argv	true␟tool␟--pwd␟s3cr3t␟--v	true tool --pwd ••• --v
+flat	tool --pwd s3cr3t --v	tool --pwd ••• --v
+argv	true␟tool␟--pwd=s3cr3t	true tool --pwd=•••
+flat	tool --pwd=s3cr3t	tool --pwd=•••
+argv	true␟tool␟--keyboard␟us	true tool --keyboard us
+flat	tool --keyboard us	tool --keyboard us
+argv	true␟tool␟--key-file␟/etc/k	true tool --key-file /etc/k
+flat	tool --key-file /etc/k	tool --key-file /etc/k
+argv	true␟tool␟--public-key␟abc	true tool --public-key abc
+flat	tool --public-key abc	tool --public-key abc
+argv	true␟tool␟--primary-key␟id	true tool --primary-key id
+flat	tool --primary-key id	tool --primary-key id
+argv	true␟tool␟--sort-key␟date	true tool --sort-key date
+flat	tool --sort-key date	tool --sort-key date
+argv	true␟tool␟--sortKey␟date	true tool --sortKey date
+flat	tool --sortKey date	tool --sortKey date
+argv	true␟tool␟--two-pass␟in.mp4	true tool --two-pass in.mp4
+flat	tool --two-pass in.mp4	tool --two-pass in.mp4
+argv	true␟tool␟--ask-pass␟play.yml	true tool --ask-pass play.yml
+flat	tool --ask-pass play.yml	tool --ask-pass play.yml
+argv	true␟tool␟--bypass␟x	true tool --bypass x
+flat	tool --bypass x	tool --bypass x
+argv	true␟tool␟--pwd␟/srv/app	true tool --pwd /srv/app
+flat	tool --pwd /srv/app	tool --pwd /srv/app
+argv	true␟tool␟--pwd␟./app	true tool --pwd ./app
+flat	tool --pwd ./app	tool --pwd ./app
+argv	true␟tool␟-password␟s3cr3t	true tool -password •••
+flat	tool -password s3cr3t	tool -password •••
+argv	true␟tool␟--password␟--s3cr3t	true tool --password •••
+flat	tool --password --s3cr3t	tool --password •••
+argv	true␟tool␟--db-passphrase␟--s3cr3t	true tool --db-passphrase •••
+flat	tool --db-passphrase --s3cr3t	tool --db-passphrase •••
+argv	true␟make␟KEY=s3cr3t	true make KEY=•••
+flat	make KEY=s3cr3t	make KEY=•••
+argv	true␟make␟PASS=s3cr3t	true make PASS=•••
+flat	make PASS=s3cr3t	make PASS=•••
+argv	true␟make␟PWD=s3cr3t	true make PWD=•••
+flat	make PWD=s3cr3t	make PWD=•••
+argv	true␟make␟pass=s3cr3t	true make pass=•••
+flat	make pass=s3cr3t	make pass=•••
+argv	true␟make␟PWD=/srv/app	true make PWD=/srv/app
+flat	make PWD=/srv/app	make PWD=/srv/app
+argv	true␟make␟PWD=~/app	true make PWD=~/app
+flat	make PWD=~/app	make PWD=~/app
+argv	true␟make␟OLDPWD=/srv	true make OLDPWD=/srv
+flat	make OLDPWD=/srv	make OLDPWD=/srv
+argv	true␟make␟KEYBOARD=us	true make KEYBOARD=us
+flat	make KEYBOARD=us	make KEYBOARD=us
+argv	true␟make␟PASSED=1	true make PASSED=1
+flat	make PASSED=1	make PASSED=1
+argv	true␟curl␟-H␟X-Auth-Key: s3cr3t␟u	true curl -H X-Auth-Key: ••• u
+flat	curl -H "X-Auth-Key: s3cr3t" u	curl -H "X-Auth-Key: •••" u
+argv	true␟curl␟-H␟apikey: s3cr3t␟u	true curl -H apikey: ••• u
+flat	curl -H "apikey: s3cr3t" u	curl -H "apikey: •••" u
+argv	true␟curl␟-H␟X-Access-Key: s3cr3t␟u	true curl -H X-Access-Key: ••• u
+flat	curl -H "X-Access-Key: s3cr3t" u	curl -H "X-Access-Key: •••" u
+argv	true␟echo␟password: s3cr3t	true echo password: •••
+flat	echo "password: s3cr3t" x	echo "password: •••" x
+flat	echo passphrase: s3cr3t	echo passphrase: •••
+argv	true␟curl␟-d␟{"password":"s3 cr3t","n":"x"}	true curl -d {"password":"•••","n":"x"}
+flat	curl -d {"password": "s3\"cr3t", "n": "x"}	curl -d {"password": "•••", "n": "x"}
+argv	true␟curl␟-d␟{"token":"s3 cr3t","n":"x"}	true curl -d {"token":"•••","n":"x"}
+flat	curl -d {"token": "s3\"cr3t", "n": "x"}	curl -d {"token": "•••", "n": "x"}
+argv	true␟curl␟-d␟{"client_secret":"s3 cr3t","n":"x"}	true curl -d {"client_secret":"•••","n":"x"}
+flat	curl -d {"client_secret": "s3\"cr3t", "n": "x"}	curl -d {"client_secret": "•••", "n": "x"}
+argv	true␟curl␟-d␟{"apiKey":"s3 cr3t","n":"x"}	true curl -d {"apiKey":"•••","n":"x"}
+flat	curl -d {"apiKey": "s3\"cr3t", "n": "x"}	curl -d {"apiKey": "•••", "n": "x"}
+argv	true␟curl␟-d␟{"key":"s3 cr3t","n":"x"}	true curl -d {"key":"•••","n":"x"}
+flat	curl -d {"key": "s3\"cr3t", "n": "x"}	curl -d {"key": "•••", "n": "x"}
+argv	true␟curl␟-d␟{"privateKey":"s3 cr3t","n":"x"}	true curl -d {"privateKey":"•••","n":"x"}
+flat	curl -d {"privateKey": "s3\"cr3t", "n": "x"}	curl -d {"privateKey": "•••", "n": "x"}
+argv	true␟curl␟-d␟{"credential":"s3 cr3t","n":"x"}	true curl -d {"credential":"•••","n":"x"}
+flat	curl -d {"credential": "s3\"cr3t", "n": "x"}	curl -d {"credential": "•••", "n": "x"}
+flat	sh -c "curl -d {\"password\":\"s3cr3t\",\"n\":1}"	sh -c "curl -d {\"password\":\"•••\",\"n\":1}"
+flat	echo {"max_tokens": "5", "tokenizer": "a", "cache_key": "v1", "keyboard": "us"}	echo {"max_tokens": "5", "tokenizer": "a", "cache_key": "v1", "keyboard": "us"}
+argv	true␟curl␟-u␟me:s3cr3t␟https://h	true curl -u ••• https://h
+flat	curl -u me:s3cr3t https://h	curl -u ••• https://h
+argv	true␟curl␟--user␟me:s3cr3t␟https://h	true curl --user ••• https://h
+flat	curl --user me:s3cr3t https://h	curl --user ••• https://h
+argv	true␟curl␟-U␟me:s3cr3t␟https://h	true curl -U ••• https://h
+flat	curl -U me:s3cr3t https://h	curl -U ••• https://h
+argv	true␟curl␟--proxy-user␟me:s3cr3t␟https://h	true curl --proxy-user ••• https://h
+flat	curl --proxy-user me:s3cr3t https://h	curl --proxy-user ••• https://h
+argv	true␟curl␟-sSu␟me:s3cr3t␟https://h	true curl -sSu ••• https://h
+flat	curl -sSu me:s3cr3t https://h	curl -sSu ••• https://h
+argv	true␟curl␟-ume:s3cr3t␟https://h	true curl -u••• https://h
+flat	curl -ume:s3cr3t https://h	curl -u••• https://h
+argv	true␟curl␟--user=me:s3cr3t␟https://h	true curl --user=••• https://h
+flat	curl --user=me:s3cr3t https://h	curl --user=••• https://h
+argv	true␟curl␟-u␟me␟https://h	true curl -u me https://h
+flat	curl -u me https://h	curl -u me https://h
+argv	true␟curl␟-b␟sid=s3cr3t␟https://h	true curl -b ••• https://h
+flat	curl -b sid=s3cr3t https://h	curl -b ••• https://h
+argv	true␟curl␟-b␟jar.txt␟https://h	true curl -b jar.txt https://h
+flat	curl -b jar.txt https://h	curl -b jar.txt https://h
+argv	true␟curl␟-u␟me:two words␟u	true curl -u ••• u
+argv	true␟curl␟-b␟a=1; b=2␟u	true curl -b ••• u
+flat	curl -u "me:two words" u	curl -u ••• u
+argv	true␟docker␟run␟-u␟1000:1000␟image	true docker run -u 1000:1000 image
+flat	docker run -u 1000:1000 image	docker run -u 1000:1000 image
+flat	curl https://h && docker run -u 1000:1000 i	curl https://h && docker run -u 1000:1000 i
+flat	curl https://h | sort -u a:b	curl https://h | sort -u a:b
+argv	true␟mysql␟-h␟db␟-ps3cr3t␟app	true mysql -h db -p••• app
+flat	mysql -h db -ps3cr3t app	mysql -h db -p••• app
+argv	true␟mysqldump␟-ps3cr3t␟app	true mysqldump -p••• app
+flat	mysqldump -ps3cr3t app	mysqldump -p••• app
+argv	true␟mysql␟-p␟app␟-P␟3306	true mysql -p app -P 3306
+flat	mysql -p app -P 3306	mysql -p app -P 3306
+argv	true␟sshpass␟-p␟s3cr3t␟ssh␟-p␟22␟host	true sshpass -p ••• ssh -p 22 host
+flat	sshpass -p s3cr3t ssh -p 22 host	sshpass -p ••• ssh -p 22 host
+argv	true␟sshpass␟-ps3cr3t␟ssh␟-p␟22␟host	true sshpass -p••• ssh -p 22 host
+flat	sshpass -ps3cr3t ssh -p 22 host	sshpass -p••• ssh -p 22 host
+argv	true␟redis-cli␟-h␟r␟-a␟s3cr3t␟ping	true redis-cli -h r -a ••• ping
+flat	redis-cli -h r -a s3cr3t ping	redis-cli -h r -a ••• ping
+argv	true␟redis-cli␟--pass␟s3cr3t␟ping	true redis-cli --pass ••• ping
+flat	redis-cli --pass s3cr3t ping	redis-cli --pass •••
+argv	true␟ls␟-a␟s3cr3t	true ls -a s3cr3t
+flat	ls -a s3cr3t	ls -a s3cr3t
+argv	true␟openssl␟rsa␟-passin␟pass:s3cr3t␟-passout␟pass:0ther␟-in␟k	true openssl rsa -passin pass:••• -passout pass:••• -in k
+flat	openssl rsa -passin pass:s3cr3t -passout pass:0ther -in k	openssl rsa -passin pass:••• -passout pass:••• -in k
+argv	true␟openssl␟enc␟-pass␟pass:s3cr3t	true openssl enc -pass pass:•••
+flat	openssl enc -pass pass:s3cr3t	openssl enc -pass pass:•••
+argv	true␟openssl␟rsa␟-passin␟env:PW	true openssl rsa -passin env:PW
+flat	openssl rsa -passin env:PW	openssl rsa -passin env:PW
+argv	true␟aws␟configure␟set␟aws_secret_access_key␟s3cr3t	true aws configure set aws_secret_access_key •••
+flat	aws configure set aws_secret_access_key s3cr3t	aws configure set aws_secret_access_key •••
+argv	true␟aws␟configure␟set␟profile.dev.aws_session_token␟s3cr3t	true aws configure set profile.dev.aws_session_token •••
+flat	aws configure set profile.dev.aws_session_token s3cr3t	aws configure set profile.dev.aws_session_token •••
+argv	true␟aws␟configure␟set␟region␟eu-west-1	true aws configure set region eu-west-1
+flat	aws configure set region eu-west-1	aws configure set region eu-west-1
+argv	true␟npm␟config␟set␟//registry.npmjs.org/:_authToken␟s3cr3t	true npm config set //registry.npmjs.org/:_authToken •••
+flat	npm config set //registry.npmjs.org/:_authToken s3cr3t	npm config set //registry.npmjs.org/:_authToken •••
+argv	true␟vault␟login␟s3cr3t	true vault login •••
+flat	vault login s3cr3t	vault login •••
+argv	true␟vault␟login␟-no-print␟s3cr3t	true vault login -no-print •••
+flat	vault login -no-print s3cr3t	vault login -no-print •••
+argv	true␟vault␟login␟-method=userpass␟username=me	true vault login -method=userpass username=me
+flat	vault login -method=userpass username=me	vault login -method=userpass username=me
+argv	true␟vault␟read␟secret/x	true vault read secret/x
+flat	vault read secret/x	vault read secret/x
+argv	true␟keytool␟-storepass␟s3cr3t␟-keypass␟0ther␟-list	true keytool -storepass ••• -keypass ••• -list
+flat	keytool -storepass s3cr3t -keypass 0ther -list	keytool -storepass ••• -keypass ••• -list
+argv	true␟keytool␟-srcstorepass␟s3cr3t␟-list	true keytool -srcstorepass ••• -list
+flat	keytool -srcstorepass s3cr3t -list	keytool -srcstorepass ••• -list
+argv	true␟curl␟https://hooks.slack.com/services/T0/B0/abc	true curl https://hooks.slack.com/services/•••
+flat	curl https://hooks.slack.com/services/T0/B0/abc	curl https://hooks.slack.com/services/•••
+argv	true␟x␟sk_live_abc123␟y	true x ••• y
+flat	x sk_live_abc123 y	x ••• y
+argv	true␟x␟sk_test_abc123␟y	true x ••• y
+flat	x sk_test_abc123 y	x ••• y
+argv	true␟x␟rk_live_abc123␟y	true x ••• y
+flat	x rk_live_abc123 y	x ••• y
+argv	true␟x␟whsec_abc123␟y	true x ••• y
+flat	x whsec_abc123 y	x ••• y
+argv	true␟x␟hf_abcdefghij123456␟y	true x ••• y
+flat	x hf_abcdefghij123456 y	x ••• y
+argv	true␟x␟ya29.a0-b_c␟y	true x ••• y
+flat	x ya29.a0-b_c y	x ••• y
+argv	true␟x␟SG.abcdef.ghij␟y	true x ••• y
+flat	x SG.abcdef.ghij y	x ••• y
+argv	true␟x␟dop_v1_abc123␟y	true x ••• y
+flat	x dop_v1_abc123 y	x ••• y
+argv	true␟python␟hf_hub.py␟SG.md	true python hf_hub.py SG.md
+flat	python hf_hub.py SG.md	python hf_hub.py SG.md

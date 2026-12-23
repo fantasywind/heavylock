@@ -10,13 +10,18 @@ public enum Redactor {
     private static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
 
     /// what a text has to contain for any rule to apply: most commands skip the rules entirely
-    private static let hint = regex(#"(?i)token|secret|passw|passphrase|credential|cookie|auth|signature|api[-_]?key|access[-_]?key|private[-_]?key|database[-_]?url|dsn|[_-](?:key|pwd|pass)|(?:key|sig|pwd)=|://[^/\n]*@|bearer|basic|gh[pousr]_|github_pat|sk-[A-Za-z0-9_-]{8}|xox[a-z]-|akia|aiza|npm_[A-Za-z0-9]{16}|glpat-|eyj|-----begin"#)
+    private static let hint = regex(#"(?i)token|secret|pass|pwd|credential|cookie|auth|signature|key|sig=|dsn|database|://|bearer|basic|gh[pousr]_|github_pat|sk-[A-Za-z0-9_-]{8}|sk_|rk_|whsec_|hf_|ya29|sg\.|dop_v1|xox[a-z]-|akia|aiza|npm_[A-Za-z0-9]{16}|glpat-|eyj|-----begin|curl|mysql|mariadb|redis-cli|vault"#)
 
     // names that only look secret, and endings that say the value is a path or a setting about one
-    private static let harmlessPrefix = regex("(?i)^no[-_]|[-_](?:file|path|dir|type|method|mode|provider|stdin|limit|count|ttl|timeout|length|sock)$")
+    private static let harmlessPrefix = regex("(?i)^(?:no|ask)[-_]|[-_](?:file|path|dir|type|method|mode|provider|stdin|limit|count|ttl|timeout|length|sock)$")
+    private static let harmlessNames = regex("(?i)(?:cache|sort|primary|foreign|partition|public|routing|group|row|hash|range|unique|index|shard|idempotency|map|object|order|dedup|project)[-_]?keys?$|(?:one|two|single|multi|first|second)[-_]?pass$")
     private static let harmlessWords = regex("(?i)(?:max|min|num|total|thinking|budget|output|input|prompt|completion)[-_]?tokens|tokenizers?|author(?!iz)")
-    private static let secretWords = regex("(?i)token|secret|passw(?:or)?d|passphrase|credential|cookie|api[-_]?key|access[-_]?key|private[-_]?key|auth|database[-_]?url|dsn")
+    private static let secretWords = regex("(?i)token|secret|passw(?:or)?d|passphrase|credential|cookie|api[-_]?key|access[-_]?key|private[-_]?key|auth|database[-_]?url|dsn|(?:^|[-_.])(?:key|pass|pwd)$")
+    /// signingKey, dbPass
+    private static let camelEndings = regex("[a-z0-9](?:Key|Pass)$")
     private static let variableEndings = regex("(?i)_(?:key|pwd|pass)(?![A-Za-z])")
+    /// the value of a password option may start with a dash
+    private static let passwordWords = regex("(?i)passw(?:or)?d|passphrase")
 
     private static func matches(_ r: NSRegularExpression, _ s: String) -> Bool {
         r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
@@ -24,80 +29,163 @@ public enum Redactor {
 
     /// Whether the value of the option or variable `name` is a secret.
     static func isSecret(_ name: String, variable: Bool) -> Bool {
-        if matches(harmlessPrefix, name) { return false }
+        if matches(harmlessPrefix, name) || matches(harmlessNames, name) { return false }
         let rest = harmlessWords.stringByReplacingMatches(in: name, range: NSRange(name.startIndex..., in: name), withTemplate: "")
-        return matches(secretWords, rest) || (variable && matches(variableEndings, name))
+        return matches(secretWords, rest) || matches(camelEndings, name) || (variable && matches(variableEndings, name))
     }
 
-    private static let headerNames = "(?:proxy-)?authorization|set-cookie|cookie|x-api-key|api-key|(?:[A-Za-z0-9]+-)+(?:token|secret|auth|api-key|apikey)"
+    /// `PWD=/srv/app` and `--pwd ./x` name a directory, not a password.
+    private static func isDirectory(_ name: String, _ value: String) -> Bool {
+        name.lowercased() == "pwd" && matches(pathValue, value)
+    }
+    private static let pathValue = regex(#"^["']?[/~.$]"#)
+
+    private static let headerNames = "(?:proxy-)?authorization|set-cookie|cookie|x-api-key|api-key|x-apikey|apikey|(?:[A-Za-z0-9]+-)+(?:token|secret|auth|api-key|apikey|auth-key|access-key|secret-key)"
 
     private static let pem = regex(#"-----BEGIN [A-Z0-9 ]*KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*KEY-----|$)"#)
+    private static let webhook = regex("(?i)(hooks\\.slack(?:-gov)?\\.com/(?:services|triggers|workflows)/)(?!\(mark))[^\\s\"'?#\\\\]+")
+    private static let jsonName = regex(#"(?<!\\)"([A-Za-z0-9_.-]+)"[ \t]*:[ \t]*""#)
+    private static let jsonEscapedName = regex(#"\\"([A-Za-z0-9_.-]+)\\"[ \t]*:[ \t]*\\""#)
     private static let header = regex("(?i)(?<![A-Za-z0-9_-])(?:\(headerNames))[\"']?[ \\t]*:[ \\t]*")
+    private static let labelled = regex("(?i)(?<![A-Za-z0-9_.-])(?:password|passwd|passphrase)[ \\t]*:[ \\t]+")
     private static let bearer = regex("((?:^|[^A-Za-z0-9_])(?:Bearer|bearer|Basic)[ \\t]+)(?!\(mark))[A-Za-z0-9._~+/=-]{6,}")
     private static let userInfo = regex(#"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s"']+@"#)
     /// a password with blanks in it, not a port number
     private static let spacedUserInfo = regex("([A-Za-z][A-Za-z0-9+.-]*://)(?!\(mark))[^/\\s\"':@]*:(?![0-9]*(?:[/\\s\"']|$))[^/\"'\\n]*@")
     private static let query = regex("(?i)([?&](?:[^=&\\s\"'#]*(?:token|secret|password|passwd|credential|signature|apikey|api[-_]key|access[-_]key|auth)[^=&\\s\"'#]*|key|sig|pwd)=)(?!\(mark))[^&\\s\"'#]+")
     private static let option = regex(#"(?<![A-Za-z0-9_-])--([A-Za-z][A-Za-z0-9_-]*)(=|[ \t]+)"#)
+    private static let singleDashNames = "-(?:password|passwd|passphrase|token|secret)|--?(?:src|dest)?(?:store|key)pass"
+    private static let singleDash = regex("(?<![A-Za-z0-9_-])(\(singleDashNames))[ \\t]+")
+    private static let passSpec = regex(#"(?<![A-Za-z0-9_-])--?pass(?:in|out)?[ \t]+["']?pass:"#)
+    private static let settingNames = "[^ \\t\\n]*(?:secret_access_key|session_token|_authToken|_auth|_password)"
+    private static let setting = regex("(?<![A-Za-z0-9_-])config(?:ure)?[ \\t]+set[ \\t]+\(settingNames)[ \\t]+")
     private static let assignment = regex(#"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_.-]*)="#)
-    private static let known = regex(#"\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}|xox[a-z]-[A-Za-z0-9-]+|AKIA[0-9A-Z]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,2})"#)
+    private static let known = regex(#"\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}|[sr]k_(?:live|test)_[A-Za-z0-9]+|whsec_[A-Za-z0-9+/=]+|hf_[A-Za-z0-9]{16,}|ya29\.[A-Za-z0-9_-]+|SG\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]+|dop_v1_[A-Za-z0-9]+|xox[a-z]-[A-Za-z0-9-]+|AKIA[0-9A-Z]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,2})"#)
 
     /// only for commands that were already cut short: the cut may have removed what the rules above look for
     private static let cutUserInfo = regex("([A-Za-z][A-Za-z0-9+.-]*://)[^/\\s:@\"']+:(?![0-9]+$)[^/\\s@\"']+$")
-    private static let cutKnown = regex(#"\b(?:sk-|AKIA|AIza|npm_)[A-Za-z0-9_-]+$"#)
+    private static let cutKnown = regex(#"\b(?:sk-|[sr]k_(?:live|test)_|whsec_|hf_|ya29\.|SG\.|dop_v1_|AKIA|AIza|npm_)[A-Za-z0-9_.-]+$"#)
 
     // what follows a name whose value is secret
-    private static let done = regex("^\(mark)(?=$|[\\s\"'&#,])")
+    private static let done = regex("^\(mark)(?=$|[\\s\"'&#,\\\\])")
     private static let quoted = regex(#"^(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$))"#)
     /// quoting is lost, so the value may have had blanks: everything up to the next option
     private static let toNextOption = regex(#"^(?:(?!\s+-)[^\n])+"#)
     private static let toDoubleQuote = regex(#"^[^"\n]+"#)
     private static let toSingleQuote = regex(#"^[^'\n]+"#)
+    private static let oneWord = regex(#"^[^ \t\n]+"#)
+    private static let jsonValue = regex(#"^(?:\\.|[^"\\\n])+"#)
+    private static let jsonEscapedValue = regex(#"^(?:(?!\\")[^\n])+"#)
+    /// these end where they end: a quote at their start is part of the value
+    private static let bounded = [toDoubleQuote, toSingleQuote, jsonValue, jsonEscapedValue]
+
+    /// Flags that carry a secret only for one tool, looked for from its name to the end of that command.
+    private struct ToolRule {
+        let tool: NSRegularExpression
+        let flag: NSRegularExpression
+        /// what the value has to look like
+        var value: NSRegularExpression? = nil
+        var once = false
+    }
+    private static func toolName(_ name: String) -> NSRegularExpression { regex("(?<![A-Za-z0-9_.-])(?:\(name))(?=[ \\t])") }
+    private static let toolRules = [
+        ToolRule(tool: toolName("curl"), flag: regex(#"(?<=[ \t])(?:-[A-Za-z#]*?[uU][ \t]*|--(?:proxy-)?user(?:=|[ \t]+))"#),
+                 value: regex(#"^(?:"[^"\n]*:|'[^'\n]*:|[^ \t\n"':]*:)"#)),
+        ToolRule(tool: toolName("curl"), flag: regex(#"(?<=[ \t])-[A-Za-z#]*?b[ \t]*"#),
+                 value: regex(#"^(?:"[^"\n]*=|'[^'\n]*=|[^ \t\n"'=]*=)"#)),
+        ToolRule(tool: toolName("mysql[a-z]*|mariadb[a-z-]*"), flag: regex(#"(?<=[ \t])-p(?=[^ \t])"#)),
+        ToolRule(tool: toolName("sshpass"), flag: regex(#"(?<=[ \t])-p[ \t]*"#), once: true),
+        ToolRule(tool: toolName("redis-cli"), flag: regex(#"(?<=[ \t])-a[ \t]+"#)),
+        ToolRule(tool: toolName("vault"), flag: regex(#"^[ \t]+login(?:[ \t]+-[^ \t\n]+)*[ \t]+(?=[^- \t\n][^= \t\n]*(?:[ \t\n]|$))"#), once: true),
+    ]
+    private static let commandEnd = regex(#"[ \t](?:&&|\|\|?|;)[ \t]|\n"#)
+
+    private static func hideToolValues(_ text: String, _ rule: ToolRule) -> String {
+        let source = text as NSString
+        var out = ""
+        var copied = 0
+        for tool in rule.tool.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+            let start = tool.range.location + tool.range.length
+            if start < copied { continue }
+            let tail = NSRange(location: start, length: source.length - start)
+            let end = commandEnd.firstMatch(in: text, range: tail)?.range.location ?? source.length
+            let segment = source.substring(with: NSRange(location: start, length: end - start))
+            let hidden = hideValues(segment, after: rule.flag, limit: rule.once ? 1 : Int.max) { match, part in
+                let value = part.substring(from: match.range.location + match.range.length)
+                if let wanted = rule.value, !matches(wanted, value) { return nil }
+                return oneWord
+            }
+            out += source.substring(with: NSRange(location: copied, length: start - copied)) + hidden
+            copied = end
+        }
+        return out + source.substring(from: copied)
+    }
 
     private static func replace(_ r: NSRegularExpression, _ s: String, _ template: String) -> String {
         r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: template)
     }
 
     /// Hides what follows each match of `prefix` that `value` accepts.
-    private static func hideValues(_ text: String, after prefix: NSRegularExpression,
+    private static func hideValues(_ text: String, after prefix: NSRegularExpression, limit: Int = .max,
                                    value: (NSTextCheckingResult, NSString) -> NSRegularExpression?) -> String {
         let source = text as NSString
         var out = ""
         var copied = 0
-        for match in prefix.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+        var left = limit
+        for match in prefix.matches(in: text, range: NSRange(location: 0, length: source.length)) where left > 0 {
             let start = match.range.location + match.range.length
             guard match.range.location >= copied, start < source.length, let wanted = value(match, source) else { continue }
             let rest = NSRange(location: start, length: source.length - start)
             func first(_ r: NSRegularExpression) -> NSRange? { r.firstMatch(in: text, options: .anchored, range: rest)?.range }
-            if first(done) != nil { continue }
+            // hidden already: still the first one, for a limit
+            if first(done) != nil { left -= 1; continue }
             // a quote before the header name closes the value; otherwise a quoted value is taken whole
-            let found = wanted === toDoubleQuote || wanted === toSingleQuote ? first(wanted) : first(quoted) ?? first(wanted)
+            let found = bounded.contains(where: { $0 === wanted }) ? first(wanted) : first(quoted) ?? first(wanted)
             guard let found, found.length > 0 else { continue }
             out += source.substring(with: NSRange(location: copied, length: start - copied)) + mark
             copied = start + found.length
+            left -= 1
         }
         return out + source.substring(from: copied)
     }
 
     private static func flat(_ text: String) -> String {
         var out = replace(pem, text, mark)
-        out = hideValues(out, after: header) { match, source in
-            let before = match.range.location > 0 ? source.character(at: match.range.location - 1) : 0
-            return before == 34 ? toDoubleQuote : before == 39 ? toSingleQuote : toNextOption
+        out = replace(webhook, out, "$1\(mark)")
+        for (name, value) in [(jsonName, jsonValue), (jsonEscapedName, jsonEscapedValue)] {
+            out = hideValues(out, after: name) { match, source in
+                isSecret(source.substring(with: match.range(at: 1)), variable: false) ? value : nil
+            }
+        }
+        for name in [header, labelled] {
+            out = hideValues(out, after: name) { match, source in
+                let before = match.range.location > 0 ? source.character(at: match.range.location - 1) : 0
+                return before == 34 ? toDoubleQuote : before == 39 ? toSingleQuote : toNextOption
+            }
         }
         out = replace(bearer, out, "$1\(mark)")
         out = replace(userInfo, out, "$1\(mark)@")
         out = replace(spacedUserInfo, out, "$1\(mark)@")
         out = replace(query, out, "$1\(mark)")
-        out = hideValues(out, after: option) { match, source in
-            guard isSecret(source.substring(with: match.range(at: 1)), variable: false) else { return nil }
-            let start = match.range.location + match.range.length
-            // after a blank, a word starting with "-" is the next option, not a value
-            if source.substring(with: match.range(at: 2)) != "=" && start < source.length && source.character(at: start) == 45 { return nil }
-            return toNextOption
+        for names in [option, singleDash] {
+            out = hideValues(out, after: names) { match, source in
+                let name = source.substring(with: match.range(at: 1))
+                if names === option && !isSecret(name, variable: false) { return nil }
+                let start = match.range.location + match.range.length
+                if isDirectory(name, source.substring(from: start)) { return nil }
+                // after a blank, a word starting with "-" is the next option, not a value; a password may be one
+                let joined = names === option && source.substring(with: match.range(at: 2)) == "="
+                if !joined && source.character(at: start) == 45 && !matches(passwordWords, name) { return nil }
+                return toNextOption
+            }
         }
+        out = hideValues(out, after: passSpec) { _, _ in oneWord }
+        out = hideValues(out, after: setting) { _, _ in oneWord }
+        for rule in toolRules { out = hideToolValues(out, rule) }
         out = hideValues(out, after: assignment) { match, source in
-            isSecret(source.substring(with: match.range(at: 1)), variable: true) ? toNextOption : nil
+            let name = source.substring(with: match.range(at: 1))
+            let value = source.substring(from: match.range.location + match.range.length)
+            return isSecret(name, variable: true) && !isDirectory(name, value) ? toNextOption : nil
         }
         return replace(known, out, mark)
     }
@@ -114,32 +202,95 @@ public enum Redactor {
     }
 
     private static let wholeOption = regex(#"^--([A-Za-z][A-Za-z0-9_-]*)$"#)
+    private static let wholeSingleDash = regex("^(?:\(singleDashNames))$")
+    private static let wholePassSpec = regex("^--?pass(?:in|out)?$")
     private static let joinedValue = [
-        (regex(#"(?s)^(--([A-Za-z][A-Za-z0-9_-]*)=)."#), false),
-        (regex(#"(?s)^(([A-Za-z_][A-Za-z0-9_.-]*)=)."#), true),
+        (regex(#"(?s)^(--([A-Za-z][A-Za-z0-9_-]*)=)(.)"#), false),
+        (regex(#"(?s)^(([A-Za-z_][A-Za-z0-9_.-]*)=)(.)"#), true),
     ]
     private static let headerArgument = regex("(?is)^(\\s*(?:\(headerNames))[ \\t]*:[ \\t]*).")
+    private static let wholeSettingName = regex("^\(settingNames)$")
+
+    /// What the next argument is, after a flag that announces a secret.
+    private enum Pending {
+        case nothing
+        /// whatever it looks like
+        case any
+        /// unless it is the next option
+        case value
+        case directory
+        case passSpec
+        /// curl: only `user:password` and `name=cookie` hold a secret
+        case containing(Character)
+    }
+    private static let curlUser = regex("^(?:-[A-Za-z#]*[uU]|--(?:proxy-)?user)$")
+    private static let curlCookie = regex("^-[A-Za-z#]*b$")
+    private static let curlJoined = regex(#"(?s)^(-[A-Za-z#]*?[uU]|--(?:proxy-)?user=)(?=[^ \t]*:)."#)
+    private static let mysqlName = regex("^(?:mysql[a-z]*|mariadb[a-z-]*)$")
 
     /// Text about to be shown that is not a command: a directory, a session name, a project.
     public static func shown(_ text: String?) -> String? { text.map { redact($0).text } }
 
     /// For a command whose arguments are still apart: exactly the secret argument goes. Returns them joined.
     public static func redact(arguments: [String]) -> String {
-        var pending = false
+        var pending = Pending.nothing
+        var tool = ""
+        var before = ["", ""]
         return arguments.map { argument -> String in
             let source = argument as NSString
             let whole = NSRange(location: 0, length: source.length)
-            if pending {
-                pending = false
-                if !argument.hasPrefix("--") { return mark }
+            let previous = before
+            before = [previous[1], argument]
+            let wanted = pending
+            pending = .nothing
+            switch wanted {
+            case .any: return mark
+            case .value: if !argument.hasPrefix("--") { return mark }
+            case .directory: if !argument.hasPrefix("--") && !matches(pathValue, argument) { return mark }
+            case .passSpec: if argument.hasPrefix("pass:") { return "pass:" + mark }
+            case .containing(let c): if argument.contains(c) { return mark }
+            case .nothing: break
             }
-            if let m = wholeOption.firstMatch(in: argument, range: whole), isSecret(source.substring(with: m.range(at: 1)), variable: false) {
-                pending = true
+            if let m = wholeOption.firstMatch(in: argument, range: whole) {
+                let name = source.substring(with: m.range(at: 1))
+                if isSecret(name, variable: false) {
+                    pending = name.lowercased() == "pwd" ? .directory : matches(passwordWords, name) ? .any : .value
+                    return argument
+                }
+            }
+            if matches(wholeSingleDash, argument) { pending = matches(passwordWords, argument) ? .any : .value; return argument }
+            if matches(wholePassSpec, argument) { pending = .passSpec; return argument }
+            if ["config", "configure"].contains(previous[0]) && previous[1] == "set" && matches(wholeSettingName, argument) {
+                pending = .any
                 return argument
             }
+            switch tool {
+            case "curl":
+                if matches(curlUser, argument) { pending = .containing(":"); return argument }
+                if matches(curlCookie, argument) { pending = .containing("="); return argument }
+                if let m = curlJoined.firstMatch(in: argument, range: whole) { return source.substring(with: m.range(at: 1)) + mark }
+            case "mysql":
+                if argument.hasPrefix("-p") && argument.count > 2 { return "-p" + mark }
+            case "sshpass":
+                // its own -p only: the command it runs may have one too
+                if argument == "-p" { pending = .any; tool = ""; return argument }
+                if argument.hasPrefix("-p") { tool = ""; return "-p" + mark }
+            case "redis-cli":
+                if argument == "-a" { pending = .any; return argument }
+            case "vault":
+                if argument == "login" { tool = "vault login"; return argument }
+            case "vault login":
+                if !argument.hasPrefix("-") && !argument.contains("=") { tool = ""; return mark }
+            default: break
+            }
+            let base = (argument as NSString).lastPathComponent
+            if ["curl", "sshpass", "redis-cli", "vault"].contains(base) { tool = base } else if matches(mysqlName, base) { tool = "mysql" }
             for (pattern, variable) in joinedValue {
-                if let m = pattern.firstMatch(in: argument, range: whole), isSecret(source.substring(with: m.range(at: 2)), variable: variable) {
-                    return source.substring(with: m.range(at: 1)) + mark
+                if let m = pattern.firstMatch(in: argument, range: whole) {
+                    let name = source.substring(with: m.range(at: 2))
+                    if isSecret(name, variable: variable) && !isDirectory(name, source.substring(from: m.range(at: 3).location)) {
+                        return source.substring(with: m.range(at: 1)) + mark
+                    }
                 }
             }
             if let m = headerArgument.firstMatch(in: argument, range: whole) { return source.substring(with: m.range(at: 1)) + mark }
