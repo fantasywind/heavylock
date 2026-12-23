@@ -66,7 +66,7 @@ struct UsageDetail {
                 acc.ends[maxLanes - 1] = min(acc.ends[maxLanes - 1], visualEnd); acc.out.append(maxLanes - 1)
             }
         }.out
-        let byPrefix = Dictionary(grouping: jobs) { commandPrefix($0.cmd) }
+        let byPrefix = Dictionary(grouping: jobs) { CommandLabel.make($0.cmd) }
         let groups = byPrefix.map { prefix, js in
             CmdGroup(prefix: prefix, runs: js.count, coreHours: js.map(\.coreHours).reduce(0, +),
                      avgDuration: js.map { $0.end - $0.start }.reduce(0, +) / Double(js.count), fails: js.filter(\.failed).count)
@@ -78,55 +78,6 @@ struct UsageDetail {
                            coreHours: jobs.map(\.coreHours).reduce(0, +), peakRss: jobs.map(\.peakRss).max() ?? 0,
                            avgWait: waits.isEmpty ? 0 : waits.reduce(0, +) / Double(waits.count), maxWait: waits.max() ?? 0)
     }
-}
-
-/// Group key for a command line: the tool plus its subcommand ("pnpm test", "git push"), with launchers
-/// (fnm exec, npx, pnpm exec, env, time ...) and environment assignments removed.
-func commandPrefix(_ cmd: String) -> String {
-    func base(_ s: String) -> String { (s as NSString).lastPathComponent }
-    func isFlag(_ s: String) -> Bool { s.hasPrefix("-") }
-    let launchers: Set<String> = ["npx", "bunx", "env", "time", "nice", "caffeinate", "command", "exec"]
-    let interpreters: Set<String> = ["node", "bash", "sh", "zsh", "ruby", "deno", "bun", "python", "python3"]
-    let valueFlags: Set<String> = ["--filter", "-F", "-C", "--dir", "--cwd", "--prefix", "--workspace", "-w", "-u"]
-    func dropFlags(_ t: [String]) -> [String] {
-        var out = t
-        while let f = out.first, isFlag(f) {
-            out.removeFirst()
-            if valueFlags.contains(f), !out.isEmpty { out.removeFirst() }
-        }
-        return out
-    }
-    func dropAssignments(_ t: [String]) -> [String] {
-        Array(t.drop { $0.range(of: #"^[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil })
-    }
-    var t = dropAssignments(cmd.split(separator: " ").map(String.init))
-    var again = true
-    while again, let f = t.first {
-        again = false
-        t = dropAssignments(t)
-        let b = base(f)
-        if b == "fnm", t.dropFirst().first == "exec" {
-            t = dropFlags(Array(t.dropFirst(2))); again = true
-        } else if launchers.contains(b) {
-            t = dropFlags(Array(t.dropFirst())); again = true
-        } else if ["pnpm", "npm", "yarn"].contains(b) {
-            let rest = dropFlags(Array(t.dropFirst()))
-            if let sub = rest.first, sub == "exec" || sub == "dlx" { t = dropFlags(Array(rest.dropFirst())); again = true }
-        }
-    }
-    guard let first = t.first else { return cmd.isEmpty ? "?" : String(cmd.prefix(28)) }
-    let tool = base(first)
-    let rest = ["pnpm", "npm", "yarn"].contains(tool) ? dropFlags(Array(t.dropFirst())) : Array(t.dropFirst())
-    let label: String
-    if interpreters.contains(tool) || tool.hasPrefix("python") {
-        let script = rest.first { !isFlag($0) && ($0.contains("/") || $0.contains(".")) }
-        label = script.map { "\(tool) \(base($0))" } ?? tool
-    } else if let sub = rest.first, sub.range(of: #"^[A-Za-z][A-Za-z0-9:_-]*$"#, options: .regularExpression) != nil {
-        label = "\(tool) \(sub)"
-    } else {
-        label = tool
-    }
-    return label.count > 28 ? String(label.prefix(27)) + "…" : label
 }
 
 extension Sampler {
