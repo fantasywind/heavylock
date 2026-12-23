@@ -497,3 +497,30 @@ argv	true␟mysql␟-h␟config␟-u␟root␟-ps3cr3t␟db	true mysql -h config
 flat	mysql -h config -u root -ps3cr3t db	mysql -h config -u root -p••• db
 argv	true␟sshpass␟-P␟assword␟-v␟-p␟s3cr3t␟ssh␟host	true sshpass -P assword -v -p ••• ssh host
 flat	sshpass -P assword -v -p s3cr3t ssh host	sshpass -P assword -v -p ••• ssh host
+argv	true␟tool␟--signing_key_v2=s3cr3t	true tool --signing_key_v2=•••
+flat	tool --signing_key_v2=s3cr3t	tool --signing_key_v2=•••
+argv	true␟tool␟--signing_key_v2␟s3cr3t	true tool --signing_key_v2 •••
+flat	tool --signing_key_v2 s3cr3t	tool --signing_key_v2 •••
+argv	true␟tool␟--db_pass_2=s3cr3t	true tool --db_pass_2=•••
+flat	tool --db_pass_2=s3cr3t	tool --db_pass_2=•••
+argv	true␟tool␟--db_pass_2␟s3cr3t	true tool --db_pass_2 •••
+flat	tool --db_pass_2 s3cr3t	tool --db_pass_2 •••
+argv	true␟tool␟--api-pass-2=s3cr3t	true tool --api-pass-2=•••
+flat	tool --api-pass-2=s3cr3t	tool --api-pass-2=•••
+argv	true␟tool␟--api-pass-2␟s3cr3t	true tool --api-pass-2 •••
+flat	tool --api-pass-2 s3cr3t	tool --api-pass-2 •••
+argv	true␟tool␟--root_pwd_old=s3cr3t	true tool --root_pwd_old=•••
+flat	tool --root_pwd_old=s3cr3t	tool --root_pwd_old=•••
+argv	true␟tool␟--root_pwd_old␟s3cr3t	true tool --root_pwd_old •••
+flat	tool --root_pwd_old s3cr3t	tool --root_pwd_old •••
+argv	true␟docker␟exec␟curl␟mysql␟-phunterb␟db	true docker exec curl mysql -p••• db
+flat	docker exec curl mysql -phunterb db	docker exec curl mysql -p••• db
+argv	true␟docker␟exec␟mysql␟curl␟-phunterb␟db	true docker exec mysql curl -p••• db
+flat	docker exec mysql curl -phunterb db	docker exec mysql curl -p••• db
+argv	true␟x␟curl␟mysql␟-ps3cru:x␟db	true x curl mysql -p••• db
+flat	x curl mysql -ps3cru:x db	x curl mysql -p••• db
+argv	true␟x␟sshpass␟mysql␟-p␟s3cr3t␟db	true x sshpass mysql -p ••• db
+flat	x sshpass mysql -p s3cr3t db	x sshpass mysql -p ••• db
+argv	true␟vault␟login␟mysql␟-ps3cr3t	true vault login ••• -p•••
+argv	true␟curl␟-bsid=s3cr3t␟u	true curl -b••• u
+flat	curl -bsid=s3cr3t u	curl -b••• u

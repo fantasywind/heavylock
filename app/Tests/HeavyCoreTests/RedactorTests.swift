@@ -26,6 +26,32 @@ final class RedactorTests: XCTestCase {
         XCTAssertGreaterThan(count, 150)
     }
 
+    /// The rules of several tools add up: the order the tools are named in changes nothing.
+    func testTheOrderOfToolNamesChangesNothing() {
+        func permutations(_ items: [String]) -> [[String]] {
+            items.count < 2 ? [items] : items.indices.flatMap { i -> [[String]] in
+                var rest = items
+                let first = rest.remove(at: i)
+                return permutations(rest).map { [first] + $0 }
+            }
+        }
+        for (names, tail) in [(["curl", "mysql", "sshpass", "redis-cli"], "-phunterb -uab:cd -bk=v -a zz -p qq -u ef:gh end"),
+                              (["curl", "mysql", "vault", "config"], "login tok1 set x_password tok2 -phunterb -u ab:cd end")] {
+            let words = tail.components(separatedBy: " ")
+            var argv = Set<String>(), flat = Set<String>()
+            for order in permutations(names) {
+                let head = order.joined(separator: " ") + " "
+                argv.insert(String(Redactor.redact(arguments: order + words).dropFirst(head.count)))
+                flat.insert(String(Redactor.redact(head + tail).text.dropFirst(head.count)))
+            }
+            XCTAssertEqual(argv.count, 1, "\(argv)")
+            XCTAssertEqual(flat.count, 1, "\(flat)")
+            for secret in ["hunterb", "ab:cd", "ef:gh", "k=v", "tok1", "tok2", "zz"] where tail.contains(secret) {
+                XCTAssertFalse(argv.union(flat).contains { $0.contains(secret) }, "\(secret) \(argv) \(flat)")
+            }
+        }
+    }
+
     func testSecretsCutInHalfByTheLog() {
         XCTAssertEqual(Redactor.redact("psql postgres://admin:hunt", cut: true).text, "psql postgres://•••")
         XCTAssertEqual(Redactor.redact("x sk-ab", cut: true).text, "x •••")

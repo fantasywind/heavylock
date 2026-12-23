@@ -327,16 +327,16 @@ sub secret {
   (my $rest = $name) =~ s/(?:max|min|num|total|thinking|budget|output|input|prompt|completion)[-_]?tokens|tokenizers?|author(?!iz)//gi;
   return 1 if $rest =~ /$SECRETS/;
   return 1 if $name =~ /[a-z0-9](?:Key|Pass)$/;
-  return $variable && $name =~ /_(?:key|pwd|pass)(?![A-Za-z])/i;
+  return $name =~ /[-_](?:key|pwd|pass)(?![A-Za-z])/i;
 }
 
 # "PWD=/srv/app" and "--pwd ./x" name a directory, not a password
 sub directory { my ($name, $value) = @_; return lc($name) eq "pwd" && $value =~ $PATHS }
 
-# hides what follows each match of the prefix that the callback accepts; the callback returns the value pattern
-sub hide_values {
+# what follows each match of the prefix that the callback accepts, as [from, to]
+sub value_spans {
   my ($text, $prefix, $wanted, $limit) = @_;
-  my ($out, $copied) = ("", 0);
+  my ($copied, @spans) = (0);
   my @found;
   push @found, [$-[0], $+[0], defined $1 ? $1 : "", defined $2 ? $2 : ""] while $text =~ /$prefix/g;
   for (@found) {
@@ -352,21 +352,36 @@ sub hide_values {
     if (!$bounded && $rest =~ /^(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$))/) { $length = $+[0] }
     elsif ($rest =~ /$value/) { $length = $+[0] }
     next unless $length;
-    $out .= substr($text, $copied, $start - $copied) . $M;
     $copied = $start + $length;
+    push @spans, [$start, $copied];
     $limit-- if defined $limit;
   }
+  return @spans;
+}
+
+# the text with these spans, which may overlap, replaced by the mark
+sub masked {
+  my ($text, @spans) = @_;
+  my ($out, $copied, $open) = ("", 0);
+  for my $span (sort { $a->[0] <=> $b->[0] } @spans) {
+    if ($open && $span->[0] < $open->[1]) { $open->[1] = $span->[1] if $span->[1] > $open->[1]; next }
+    if ($open) { $out .= substr($text, $copied, $open->[0] - $copied) . $M; $copied = $open->[1] }
+    $open = [@$span];
+  }
+  if ($open) { $out .= substr($text, $copied, $open->[0] - $copied) . $M; $copied = $open->[1] }
   return $out . substr($text, $copied);
 }
 
-# from a tool's name to the end of that command
-sub hide_tool_values {
+sub hide_values { my ($text) = @_; return masked($text, value_spans(@_)) }
+
+# where one tool rule finds secrets: from the tool's name to the end of that command
+sub tool_spans {
   my ($text, $tool, $flag, $shape, $once, $after) = @_;
-  my ($out, $copied) = ("", 0);
+  my ($done, @spans) = (0);
   my @found;
   push @found, $+[0] while $text =~ /$tool/g;
   for my $start (@found) {
-    next if $start < $copied;
+    next if $start < $done;
     my $tail = substr($text, $start);
     my $end = $tail =~ /[ \t](?:&&|\|\|?|;)[ \t]|\n/ ? $start + $-[0] : length $text;
     my $from = $start;
@@ -374,14 +389,13 @@ sub hide_tool_values {
       next unless substr($text, $start, $end - $start) =~ $after;
       $from = $start + $+[0];
     }
-    my $segment = substr($text, $from, $end - $from);
-    $out .= substr($text, $copied, $from - $copied) . hide_values($segment, $flag, sub {
+    push @spans, map { [$from + $_->[0], $from + $_->[1]] } value_spans(substr($text, $from, $end - $from), $flag, sub {
       return () if defined $shape && substr($_[0], $_[2]) !~ $shape;
       return ($WORD, 0);
     }, $once ? 1 : undef);
-    $copied = $end;
+    $done = $end;
   }
-  return $out . substr($text, $copied);
+  return @spans;
 }
 
 sub flat {
@@ -421,7 +435,8 @@ sub flat {
     return ($next, 0);
   });
   $t = hide_values($t, qr/(?<![A-Za-z0-9_-])--?pass(?:in|out)?[ \t]+["']?pass:/, sub { ($WORD, 0) });
-  $t = hide_tool_values($t, @$_) for @TOOLS;
+  # every tool rule sees the same text; what any of them hides is hidden
+  $t = masked($t, map { tool_spans($t, @$_) } @TOOLS);
   $t = hide_values($t, qr/(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_.-]*)=/, sub {
     my ($text, $at, $start, $name) = @_;
     # "--name=value" is an option; "-DNAME=value" defines a variable
@@ -432,54 +447,68 @@ sub flat {
   return $t;
 }
 
+# every rule that applies is asked, and what any of them calls secret is hidden
 sub arguments {
-  my @out;
-  # what the next argument is, after a flag that announces a secret
-  # every tool named so far: a later argument that happens to be a tool's name must not end another's rules
-  # "vault" ... "login", and "config" ... "set" ... <secret setting>
-  my ($pending, %tools, $login, $setting) = ("");
+  my (@out, @pending);
+  # every tool named so far, "vault" ... "login", and "config" ... "set" ... <secret setting>
+  my (%tools, $login, $setting);
   ($login, $setting) = (0, 0);
   for my $a (@_) {
-    my $wanted = $pending;
-    $pending = "";
-    if ($wanted eq "any"
+    # how much of the argument may stay in front of the mark
+    my ($kept, @next);
+    my $hide = sub { $kept = $_[0] if !defined $kept || $_[0] < $kept };
+    for my $wanted (@pending) {
+      $hide->(0) if $wanted eq "any"
         || ($wanted eq "value" && $a !~ /^--/)
         || ($wanted eq "directory" && $a !~ /^--/ && $a !~ $PATHS)
-        || (($wanted eq ":" || $wanted eq "=") && index($a, $wanted) >= 0)) { push @out, $M; next }
-    if ($wanted eq "pass" && $a =~ /^pass:/) { push @out, "pass:$M"; next }
-    if ($a =~ /^--([A-Za-z][A-Za-z0-9_-]*)\z/ && secret($1, 0)) {
+        || (($wanted eq ":" || $wanted eq "=") && index($a, $wanted) >= 0);
+      $hide->(5) if $wanted eq "pass" && $a =~ /^pass:/;
+    }
+    $hide->(0) if ($login == 2 && $a !~ /^-/ && $a !~ /=/) || ($setting == 3 && $a !~ /^-/);
+
+    if ($a =~ /^--([A-Za-z][A-Za-z0-9_-]*)\z/) {
       my $name = $1;
-      $pending = lc($name) eq "pwd" ? "directory" : $name =~ $PASSWORDS ? "any" : "value";
-      push @out, $a; next;
+      push @next, lc($name) eq "pwd" ? "directory" : $name =~ $PASSWORDS ? "any" : "value" if secret($name, 0);
     }
-    if ($a =~ /^(?:$SINGLE)\z/) { $pending = $a =~ $PASSWORDS ? "any" : "value"; push @out, $a; next }
-    if ($a =~ /^--?pass(?:in|out)?\z/) { $pending = "pass"; push @out, $a; next }
-    if (($login == 2 && $a !~ /^-/ && $a !~ /=/) || ($setting == 3 && $a !~ /^-/)) { push @out, $M; next }
-    if ($login == 1 && $a eq "login") { $login = 2; push @out, $a; next }
-    if ($setting == 1 && $a eq "set") { $setting = 2; push @out, $a; next }
-    if ($setting == 2 && $a =~ /^$SETTINGS\z/) { $setting = 3; push @out, $a; next }
+    push @next, $a =~ $PASSWORDS ? "any" : "value" if $a =~ /^(?:$SINGLE)\z/;
+    push @next, "pass" if $a =~ /^--?pass(?:in|out)?\z/;
+
     if ($tools{curl}) {
-      if ($a =~ /^(?:-[A-Za-z#]*[uU]|--(?:proxy-)?user)\z/) { $pending = ":"; push @out, $a; next }
-      if ($a =~ /^-[A-Za-z#]*b\z/) { $pending = "="; push @out, $a; next }
-      if ($a =~ /^(-[A-Za-z#]*?[uU]|--(?:proxy-)?user=)(?=[^ \t]*:)./s) { push @out, "$1$M"; next }
+      push @next, ":" if $a =~ /^(?:-[A-Za-z#]*[uU]|--(?:proxy-)?user)\z/;
+      push @next, "=" if $a =~ /^-[A-Za-z#]*b\z/;
+      $hide->(length $1) if $a =~ /^(-[A-Za-z#]*?[uU]|--(?:proxy-)?user=)(?=[^ \t]*:)./s;
+      $hide->(length $1) if $a =~ /^(-[A-Za-z#]*?b)(?=[^ \t]*=)./s;
     }
-    if ($tools{mysql} && $a =~ /^-p./s) { push @out, "-p$M"; next }
+    $hide->(2) if $tools{mysql} && $a =~ /^-p./s;
     # its own -p only: the command it runs may have one too
     if ($tools{sshpass} && $a =~ /^-p/) {
       delete $tools{sshpass};
-      if ($a eq "-p") { $pending = "any"; push @out, $a; next }
-      push @out, "-p$M"; next;
+      if ($a eq "-p") { push @next, "any" } else { $hide->(2) }
     }
-    if ($tools{"redis-cli"} && $a eq "-a") { $pending = "any"; push @out, $a; next }
+    push @next, "any" if $tools{"redis-cli"} && $a eq "-a";
+
+    if ($a =~ /^(--([A-Za-z][A-Za-z0-9_-]*)=)(.)/s) {
+      my ($length, $name, $value) = (length $1, $2, substr($a, $-[3]));
+      $hide->($length) if secret($name, 0) && !directory($name, $value);
+    }
+    if ($a =~ /^(([A-Za-z_][A-Za-z0-9_.-]*)=)(.)/s) {
+      my ($length, $name, $value) = (length $1, $2, substr($a, $-[3]));
+      $hide->($length) if secret($name, 1) && !directory($name, $value);
+    }
+    $hide->(length $1) if $a =~ /^(\s*(?:$HEADERS)[ \t]*:[ \t]*)./is;
+
+    # names count wherever they stand, also in an argument that is hidden
+    $login = 2 if $login == 1 && $a eq "login";
+    $setting = 3 if $setting == 2 && $a =~ /^$SETTINGS\z/;
+    $setting = 2 if $setting == 1 && $a eq "set";
     (my $base = $a) =~ s{.*/(?=.)}{}s;
     if ($base =~ /^(?:curl|sshpass|redis-cli)\z/) { $tools{$base} = 1 }
     elsif ($base =~ /^(?:mysql[a-z]*|mariadb[a-z-]*)\z/) { $tools{mysql} = 1 }
     $login = 1 if $base eq "vault" && !$login;
     $setting = 1 if $base =~ /^(?:config|configure|npm|pnpm|yarn|aws)\z/ && !$setting;
-    if ($a =~ /^(--([A-Za-z][A-Za-z0-9_-]*)=)(.)/s && secret($2, 0) && !directory($2, substr($a, $-[3]))) { push @out, "$1$M" }
-    elsif ($a =~ /^(([A-Za-z_][A-Za-z0-9_.-]*)=)(.)/s && secret($2, 1) && !directory($2, substr($a, $-[3]))) { push @out, "$1$M" }
-    elsif ($a =~ /^(\s*(?:$HEADERS)[ \t]*:[ \t]*)./is) { push @out, "$1$M" }
-    else { push @out, flat($a) }
+
+    @pending = @next;
+    push @out, defined $kept ? substr($a, 0, $kept) . $M : flat($a);
   }
   return join " ", @out;
 }

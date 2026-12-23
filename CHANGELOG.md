@@ -16,7 +16,7 @@
 
 ### Security
 
-- Likely secrets are redacted before commands are stored, and in everything that shows them: by the name of an option, variable, header or JSON field, by the flags of `curl`, `mysql`, `sshpass`, `redis-cli`, `vault` and others, and by known token formats. It is pattern matching, not a guarantee. Earlier records stay as written until they expire.
+- Likely secrets are redacted before commands are stored, and in everything that shows them: by the name of an option, variable, header or JSON field, by the flags of `curl`, `mysql`, `sshpass`, `redis-cli`, `vault` and others, and by known token formats. It is best effort and does not cover every way of writing a secret: do not put passwords on the command line. Earlier records stay as written until they expire.
 
 ### Fixed
 

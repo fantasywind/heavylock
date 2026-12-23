@@ -702,6 +702,32 @@ mkdir -p "$HEAVY_HOME"; cp "$TMP/flat.log" "$HEAVY_HOME/heavy.log"
 "$HEAVY" events --json --limit 1000 | json >"$TMP/flat.got"
 check "events --json applies the same rules to old lines ($(wc -l <"$TMP/flat.expected" | tr -d ' ') cases)" 'diff "$TMP/flat.expected" "$TMP/flat.got" >/dev/null' "$(diff "$TMP/flat.expected" "$TMP/flat.got" | head -12)"
 
+# the rules of several tools add up: the order the tools are named in changes nothing
+eval "$(sed -n '/^redact_perl() {$/,/^PERL$/p' "$HEAVY"; echo '}')"
+orders() {   # orders "<chosen>" <left...>: every order of the names
+  local chosen="$1" name other rest; shift
+  if (( $# == 0 )); then printf '%s\n' "${chosen# }"; return; fi
+  for name in "$@"; do
+    rest=()
+    for other in "$@"; do [[ "$other" == "$name" ]] || rest+=("$other"); done
+    orders "$chosen $name" ${rest[@]+"${rest[@]}"}
+  done
+}
+for set in "curl mysql sshpass redis-cli|-phunterb -uab:cd -bk=v -a zz -p qq -u ef:gh end" \
+           "curl mysql vault config|login tok1 set x_password tok2 -phunterb -u ab:cd end"; do
+  tail="${set#*|}"
+  : >"$TMP/argv.orders"; : >"$TMP/flat.orders"
+  read -r -a names <<<"${set%%|*}"
+  read -r -a words <<<"$tail"
+  while read -r head; do
+    read -r -a tools <<<"$head"
+    out="$(redact_perl argv "${tools[@]}" "${words[@]}")"; printf '%s\n' "${out#"$head "}" >>"$TMP/argv.orders"
+    out="$(printf '%s' "$head $tail" | redact_perl text)"; printf '%s\n' "${out#"$head "}" >>"$TMP/flat.orders"
+  done < <(orders "" "${names[@]}")
+  got="$(sort -u "$TMP/argv.orders"; sort -u "$TMP/flat.orders")"
+  check "the order of the tool names changes nothing (${set%%|*})" '[[ $(wc -l <"$TMP/argv.orders") -eq 24 && $(sort -u "$TMP/argv.orders" | wc -l) -eq 1 && $(sort -u "$TMP/flat.orders" | wc -l) -eq 1 ]] && ! grep -qE "hunterb|ab:cd|ef:gh|k=v|tok1|tok2|zz" <<<"$got"' "$got"
+done
+
 fresh redact-run
 export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
 printf '#!/bin/sh\nfor a; do printf "[%%s]" "$a"; done\n' >"$TMP/argdump"; chmod +x "$TMP/argdump"

@@ -24,7 +24,8 @@ public enum Redactor {
     private static let secretWords = regex("(?i)token|secret|passw(?:or)?d|passphrase|credential|cookie|api[-_]?key|access[-_]?key|private[-_]?key|auth|database[-_]?url|dsn|(?:^|[-_.])(?:key|pass|pwd)$")
     /// signingKey, dbPass
     private static let camelEndings = regex("[a-z0-9](?:Key|Pass)$")
-    private static let variableEndings = regex("(?i)_(?:key|pwd|pass)(?![A-Za-z])")
+    /// signing_key_v2, db-pass-2
+    private static let innerEndings = regex("(?i)[-_](?:key|pwd|pass)(?![A-Za-z])")
     /// the value of a password option may start with a dash
     private static let passwordWords = regex("(?i)passw(?:or)?d|passphrase")
 
@@ -45,7 +46,7 @@ public enum Redactor {
             }
         }
         let rest = harmlessWords.stringByReplacingMatches(in: name, range: NSRange(name.startIndex..., in: name), withTemplate: "")
-        return matches(secretWords, rest) || matches(camelEndings, name) || (variable && matches(variableEndings, name))
+        return matches(secretWords, rest) || matches(camelEndings, name) || matches(innerEndings, name)
     }
 
     /// `PWD=/srv/app` and `--pwd ./x` name a directory, not a password.
@@ -120,31 +121,31 @@ public enum Redactor {
     ]
     private static let commandEnd = regex(#"[ \t](?:&&|\|\|?|;)[ \t]|\n"#)
 
-    private static func hideToolValues(_ text: String, _ rule: ToolRule) -> String {
+    /// Where one rule finds secrets in `text`.
+    private static func toolRanges(_ text: String, _ rule: ToolRule) -> [NSRange] {
         let source = text as NSString
-        var out = ""
-        var copied = 0
+        var found: [NSRange] = []
+        var done = 0
         for tool in rule.tool.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             let start = tool.range.location + tool.range.length
-            if start < copied { continue }
+            if start < done { continue }
             let tail = NSRange(location: start, length: source.length - start)
             let end = commandEnd.firstMatch(in: text, range: tail)?.range.location ?? source.length
             var from = start
             if let after = rule.after {
-                guard let found = after.firstMatch(in: text, options: .withTransparentBounds,
+                guard let match = after.firstMatch(in: text, options: .withTransparentBounds,
                                                    range: NSRange(location: start, length: end - start))?.range else { continue }
-                from = found.location + found.length
+                from = match.location + match.length
             }
             let segment = source.substring(with: NSRange(location: from, length: end - from))
-            let hidden = hideValues(segment, after: rule.flag, limit: rule.once ? 1 : Int.max) { match, part in
+            found += valueRanges(segment, after: rule.flag, limit: rule.once ? 1 : Int.max) { match, part in
                 let value = part.substring(from: match.range.location + match.range.length)
                 if let wanted = rule.value, !matches(wanted, value) { return nil }
                 return oneWord
-            }
-            out += source.substring(with: NSRange(location: copied, length: from - copied)) + hidden
-            copied = end
+            }.map { NSRange(location: from + $0.location, length: $0.length) }
+            done = end
         }
-        return out + source.substring(from: copied)
+        return found
     }
 
     private static func replace(_ r: NSRegularExpression, _ s: String, _ template: String) -> String {
@@ -152,10 +153,28 @@ public enum Redactor {
     }
 
     /// Hides what follows each match of `prefix` that `value` accepts.
-    private static func hideValues(_ text: String, after prefix: NSRegularExpression, limit: Int = .max,
+    private static func hideValues(_ text: String, after prefix: NSRegularExpression,
                                    value: (NSTextCheckingResult, NSString) -> NSRegularExpression?) -> String {
+        masked(text, valueRanges(text, after: prefix, value: value))
+    }
+
+    /// The text with these ranges, which may overlap, replaced by the mark.
+    private static func masked(_ text: String, _ ranges: [NSRange]) -> String {
+        var merged: [NSRange] = []
+        for range in ranges.sorted(by: { $0.location < $1.location }) {
+            if let last = merged.last, range.location < NSMaxRange(last) { merged[merged.count - 1] = NSUnionRange(last, range) }
+            else { merged.append(range) }
+        }
+        let out = NSMutableString(string: text)
+        for range in merged.reversed() { out.replaceCharacters(in: range, with: mark) }
+        return out as String
+    }
+
+    /// What follows each match of `prefix` that `value` accepts.
+    private static func valueRanges(_ text: String, after prefix: NSRegularExpression, limit: Int = .max,
+                                    value: (NSTextCheckingResult, NSString) -> NSRegularExpression?) -> [NSRange] {
         let source = text as NSString
-        var out = ""
+        var ranges: [NSRange] = []
         var copied = 0
         var left = limit
         for match in prefix.matches(in: text, range: NSRange(location: 0, length: source.length)) where left > 0 {
@@ -168,11 +187,11 @@ public enum Redactor {
             // a quote before the header name closes the value; otherwise a quoted value is taken whole
             let found = bounded.contains(where: { $0 === wanted }) ? first(wanted) : first(quoted) ?? first(wanted)
             guard let found, found.length > 0 else { continue }
-            out += source.substring(with: NSRange(location: copied, length: start - copied)) + mark
+            ranges.append(NSRange(location: start, length: found.length))
             copied = start + found.length
             left -= 1
         }
-        return out + source.substring(from: copied)
+        return ranges
     }
 
     private static func flat(_ text: String) -> String {
@@ -206,7 +225,8 @@ public enum Redactor {
             }
         }
         out = hideValues(out, after: passSpec) { _, _ in oneWord }
-        for rule in toolRules { out = hideToolValues(out, rule) }
+        // every tool rule sees the same text; what any of them hides is hidden
+        out = masked(out, toolRules.flatMap { toolRanges(out, $0) })
         out = hideValues(out, after: assignment) { match, source in
             let name = source.substring(with: match.range(at: 1))
             let value = source.substring(from: match.range.location + match.range.length)
@@ -241,7 +261,6 @@ public enum Redactor {
 
     /// What the next argument is, after a flag that announces a secret.
     private enum Pending {
-        case nothing
         /// whatever it looks like
         case any
         /// unless it is the next option
@@ -254,72 +273,85 @@ public enum Redactor {
     private static let curlUser = regex("^(?:-[A-Za-z#]*[uU]|--(?:proxy-)?user)$")
     private static let curlCookie = regex("^-[A-Za-z#]*b$")
     private static let curlJoined = regex(#"(?s)^(-[A-Za-z#]*?[uU]|--(?:proxy-)?user=)(?=[^ \t]*:)."#)
+    private static let curlCookieJoined = regex(#"(?s)^(-[A-Za-z#]*?b)(?=[^ \t]*=)."#)
     private static let mysqlName = regex("^(?:mysql[a-z]*|mariadb[a-z-]*)$")
 
     /// Text about to be shown that is not a command: a directory, a session name, a project.
     public static func shown(_ text: String?) -> String? { text.map { redact($0).text } }
 
     /// For a command whose arguments are still apart: exactly the secret argument goes. Returns them joined.
+    /// Every rule that applies is asked, and what any of them calls secret is hidden.
     public static func redact(arguments: [String]) -> String {
-        var pending = Pending.nothing
-        // every tool named so far: a later argument that happens to be a tool's name must not end another's rules
+        var pending: [Pending] = []
+        // every tool named so far
         var tools = Set<String>()
         // "vault" … "login", and "config" … "set" … <secret setting>
         var login = 0, setting = 0
         return arguments.map { argument -> String in
             let source = argument as NSString
             let whole = NSRange(location: 0, length: source.length)
-            let wanted = pending
-            pending = .nothing
-            switch wanted {
-            case .any: return mark
-            case .value: if !argument.hasPrefix("--") { return mark }
-            case .directory: if !argument.hasPrefix("--") && !matches(pathValue, argument) { return mark }
-            case .passSpec: if argument.hasPrefix("pass:") { return "pass:" + mark }
-            case .containing(let c): if argument.contains(c) { return mark }
-            case .nothing: break
+            // how much of the argument may stay in front of the mark
+            var kept: Int?
+            func hide(after length: Int) { kept = min(kept ?? length, length) }
+            var next: [Pending] = []
+
+            for wanted in pending {
+                switch wanted {
+                case .any: hide(after: 0)
+                case .value: if !argument.hasPrefix("--") { hide(after: 0) }
+                case .directory: if !argument.hasPrefix("--") && !matches(pathValue, argument) { hide(after: 0) }
+                case .passSpec: if argument.hasPrefix("pass:") { hide(after: 5) }
+                case .containing(let c): if argument.contains(c) { hide(after: 0) }
+                }
             }
+            if login == 2 && !argument.hasPrefix("-") && !argument.contains("=") { hide(after: 0) }
+            if setting == 3 && !argument.hasPrefix("-") { hide(after: 0) }
+
             if let m = wholeOption.firstMatch(in: argument, range: whole) {
                 let name = source.substring(with: m.range(at: 1))
                 if isSecret(name, variable: false) {
-                    pending = name.lowercased() == "pwd" ? .directory : matches(passwordWords, name) ? .any : .value
-                    return argument
+                    next.append(name.lowercased() == "pwd" ? .directory : matches(passwordWords, name) ? .any : .value)
                 }
             }
-            if matches(wholeSingleDash, argument) { pending = matches(passwordWords, argument) ? .any : .value; return argument }
-            if matches(wholePassSpec, argument) { pending = .passSpec; return argument }
-            if login == 2 && !argument.hasPrefix("-") && !argument.contains("=") { return mark }
-            if setting == 3 && !argument.hasPrefix("-") { return mark }
-            if login == 1 && argument == "login" { login = 2; return argument }
-            if setting == 1 && argument == "set" { setting = 2; return argument }
-            if setting == 2 && matches(wholeSettingName, argument) { setting = 3; return argument }
+            if matches(wholeSingleDash, argument) { next.append(matches(passwordWords, argument) ? .any : .value) }
+            if matches(wholePassSpec, argument) { next.append(.passSpec) }
+
             if tools.contains("curl") {
-                if matches(curlUser, argument) { pending = .containing(":"); return argument }
-                if matches(curlCookie, argument) { pending = .containing("="); return argument }
-                if let m = curlJoined.firstMatch(in: argument, range: whole) { return source.substring(with: m.range(at: 1)) + mark }
+                if matches(curlUser, argument) { next.append(.containing(":")) }
+                if matches(curlCookie, argument) { next.append(.containing("=")) }
+                for joined in [curlJoined, curlCookieJoined] {
+                    if let m = joined.firstMatch(in: argument, range: whole) { hide(after: m.range(at: 1).length) }
+                }
             }
-            if tools.contains("mysql") && argument.hasPrefix("-p") && argument.count > 2 { return "-p" + mark }
+            if tools.contains("mysql") && argument.hasPrefix("-p") && argument.count > 2 { hide(after: 2) }
             // its own -p only: the command it runs may have one too
             if tools.contains("sshpass") && argument.hasPrefix("-p") {
                 tools.remove("sshpass")
-                if argument == "-p" { pending = .any; return argument }
-                return "-p" + mark
+                if argument == "-p" { next.append(.any) } else { hide(after: 2) }
             }
-            if tools.contains("redis-cli") && argument == "-a" { pending = .any; return argument }
-            let base = (argument as NSString).lastPathComponent
-            if ["curl", "sshpass", "redis-cli"].contains(base) { tools.insert(base) } else if matches(mysqlName, base) { tools.insert("mysql") }
-            if base == "vault" && login == 0 { login = 1 }
-            if ["config", "configure", "npm", "pnpm", "yarn", "aws"].contains(base) && setting == 0 { setting = 1 }
+            if tools.contains("redis-cli") && argument == "-a" { next.append(.any) }
+
             for (pattern, variable) in joinedValue {
                 if let m = pattern.firstMatch(in: argument, range: whole) {
                     let name = source.substring(with: m.range(at: 2))
                     if isSecret(name, variable: variable) && !isDirectory(name, source.substring(from: m.range(at: 3).location)) {
-                        return source.substring(with: m.range(at: 1)) + mark
+                        hide(after: m.range(at: 1).length)
                     }
                 }
             }
-            if let m = headerArgument.firstMatch(in: argument, range: whole) { return source.substring(with: m.range(at: 1)) + mark }
-            return redact(argument).text
+            if let m = headerArgument.firstMatch(in: argument, range: whole) { hide(after: m.range(at: 1).length) }
+
+            // names count wherever they stand, also in an argument that is hidden
+            if login == 1 && argument == "login" { login = 2 }
+            if setting == 2 && matches(wholeSettingName, argument) { setting = 3 }
+            if setting == 1 && argument == "set" { setting = 2 }
+            let base = source.lastPathComponent
+            if ["curl", "sshpass", "redis-cli"].contains(base) { tools.insert(base) } else if matches(mysqlName, base) { tools.insert("mysql") }
+            if base == "vault" && login == 0 { login = 1 }
+            if ["config", "configure", "npm", "pnpm", "yarn", "aws"].contains(base) && setting == 0 { setting = 1 }
+
+            pending = next
+            return kept.map { source.substring(to: $0) + mark } ?? redact(argument).text
         }.joined(separator: " ")
     }
 }
