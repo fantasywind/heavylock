@@ -146,6 +146,12 @@ final class QueryTests: XCTestCase {
         XCTAssertEqual(code(s.run("history", "--json", "--search", String(repeating: "a", count: 201))), "USAGE 2")
     }
 
+    func testQueuedCommandOfTheGate() {
+        XCTAssertEqual(Sampler.command(of: ["bash", "/usr/local/bin/heavy", "--", "tool", "--password", "two words", "x"]),
+                       "tool --password ••• x")
+        XCTAssertEqual(Sampler.command(of: ["bash", "/a b/heavy", "env", "TOKEN=a b"]), "env TOKEN=•••")
+    }
+
     func testPagingNeitherRepeatsNorSkips() {
         // several jobs of the same second
         for pid in 7001...7005 { s.job(pid, ago: 40000, run: 1, project: "same", cmd: "true", sampled: false) }

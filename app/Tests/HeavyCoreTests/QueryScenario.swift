@@ -109,7 +109,7 @@ final class QueryScenario {
         job(5004, ago: 30_000, run: 95, rc: 130, project: "sample-shop", cmd: "bash -c cd web && npx playwright test", session: shop.id, name: "Payment flow", cores: 3)
         job(5005, ago: 20_000, run: 240, project: "sample-shop", cmd: "cargo build", session: Self.unnamed, name: nil, cores: 4)
         job(5006, ago: 9_000, run: 2, project: "sample-app", cmd: "true", session: "", sampled: false)
-        job(5007, ago: 7_000, run: 130, project: "sample-admin (export)", cmd: "GITHUB_TOKEN=ghp_demo pnpm install", session: "", cores: 1.5)
+        job(5007, ago: 7_000, run: 130, project: "sample-admin (export)", cmd: "GITHUB_TOKEN=••• pnpm install", session: "", cores: 1.5)
         job(5008, ago: 3_500, run: 61, rc: nil, project: "sample-app", cmd: "make test", session: members.id, name: members.name)
         job(5009, ago: 1_800, run: 300, project: "sample-shop", cmd: "pnpm build", session: shop.id, name: shop.name, cores: 5, mb: 2_048)
         job(5010, ago: 900, run: 45, project: "sample-admin", cmd: "pnpm typecheck", session: reports.id, name: reports.name)

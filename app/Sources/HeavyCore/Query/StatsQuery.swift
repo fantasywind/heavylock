@@ -184,7 +184,7 @@ struct StatsQuery {
             let end = row.ended ?? (live.contains(row.key) ? context.now : row.lastSample ?? row.started)
             guard end >= from else { continue }
             let seconds = name == "7d" ? row.sumCpu / 100 * 5 : used[row.key] ?? 0
-            let project = ProjectLabel.split(row.project).project
+            let project = Redactor.redact(ProjectLabel.split(row.project).project).text
             let session = row.session ?? ""
             let key = session.isEmpty ? GroupKey(kind: "project", id: project) : GroupKey(kind: "session", id: session)
             var group = groups[key] ?? Group(active: empty)
@@ -192,7 +192,7 @@ struct StatsQuery {
             group.coreSeconds += seconds
             for i in index(row.started)...index(end) { group.active[i] += 1 }
             if row.started >= group.latest { group.latest = row.started; group.project = project }
-            if let sessionName = row.sessionName, row.started >= group.named { group.named = row.started; group.name = sessionName }
+            if let sessionName = Redactor.shown(row.sessionName), row.started >= group.named { group.named = row.started; group.name = sessionName }
             groups[key] = group
             func add(_ g: inout Group) { g.jobs += 1; g.coreSeconds += seconds }
             if !project.isEmpty {

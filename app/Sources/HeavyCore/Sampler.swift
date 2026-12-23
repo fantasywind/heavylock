@@ -238,7 +238,18 @@ public final class Sampler {
         return path
     }
 
-    private func args(_ pid: Int32) -> String {
+    /// What a heavy process was asked to run, from its argv: "bash <path>/heavy [--] command...".
+    static func command(of argv: [String]) -> String {
+        guard let gate = argv.firstIndex(where: { $0.hasSuffix("/heavy") || $0.hasSuffix("heavy.sh") }) else {
+            return Redactor.redact(argv.joined(separator: " ")).text
+        }
+        var rest = argv[(gate + 1)...]
+        if rest.first == "--" { rest = rest.dropFirst() }
+        return Redactor.redact(arguments: Array(rest))
+    }
+
+    /// the command of a queued heavy, redacted while its arguments are still apart
+    private func queuedCommand(_ pid: Int32) -> String {
         if let a = argsCache[pid] { return a }
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 256 * 1024
@@ -255,9 +266,9 @@ public final class Sampler {
             parts.append(String(decoding: buf[s..<i], as: UTF8.self))
             i += 1
         }
-        let joined = parts.joined(separator: " ")
-        argsCache[pid] = joined
-        return joined
+        let shown = Self.command(of: parts)
+        argsCache[pid] = shown
+        return shown
     }
 
     /// Reload the config file when it changes.
@@ -358,14 +369,15 @@ public final class Sampler {
             let since = ((try? fm.attributesOfItem(atPath: dir)[.modificationDate]) as? Date)?.timeIntervalSince1970 ?? now
             let (cpu, rss) = subtree(pid)
             return Entry(pid: Int(pid), since: since, cwd: parts.first ?? "",
-                         cmd: parts.dropFirst().joined(separator: " :: ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces),
+                         // older versions of heavy wrote it as typed
+                         cmd: Redactor.redact(parts.dropFirst().joined(separator: " :: ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)).text,
                          cpu: cpu, rss: rss)
         }.sorted { $0.since < $1.since }
 
         let queue: [Entry] = ((try? fm.contentsOfDirectory(atPath: queueDir)) ?? []).sorted().compactMap { name in
             let p = name.split(separator: "-")
             guard p.count == 2, let ts = Double(p[0]), let pid = Int32(p[1]), procs[pid] != nil else { return nil }
-            let cmd = args(pid).replacingOccurrences(of: #"^.*?(/heavy|heavy\.sh)\s+(--\s+)?"#, with: "", options: .regularExpression)
+            let cmd = queuedCommand(pid)
             return Entry(pid: Int(pid), since: ts, cwd: cwd(pid), cmd: cmd.replacingOccurrences(of: "\n", with: " "), cpu: 0, rss: 0)
         }
         let alive = Set(procs.keys)
@@ -504,7 +516,7 @@ public final class Sampler {
                 if let action = regexGroups(#"\baction=(\w+)"#, rest)?[1] { kind = "hook:" + action }
                 pid = nil
                 cwd = regexGroups(#"\bcwd=(.*?) cmd="#, rest)?[1] ?? nil
-                cmd = regexGroups(#"\bcmd=(.*)$"#, rest)?[1] ?? nil
+                cmd = (regexGroups(#"\bcmd=(.*)$"#, rest)?[1] ?? nil).map { Redactor.redact($0, cut: $0.utf8.count >= 200).text }
             } else {
                 pid = record?.pid
                 cwd = record?.cwd

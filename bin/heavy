@@ -35,7 +35,7 @@
 # bash reads scripts incrementally, so editing in place breaks running gates.
 # SPDX-License-Identifier: MIT
 
-HEAVY_VERSION="0.3.2"
+HEAVY_VERSION="0.4.0"
 SELF_NAME="${0##*/}"
 
 # invoked through a shim (a symlink named after a tool): handled below once classify() exists
@@ -129,6 +129,7 @@ holder_awake() {
 log() {
   mkdir -p "$STATE"
   if [[ -f "$LOG" ]] && (( $(stat -f %z "$LOG" 2>/dev/null || echo 0) > 5242880 )); then mv -f "$LOG" "$LOG.1"; fi
+  [[ -f "$LOG" ]] || (umask 077; : >>"$LOG")   # it holds command lines
   printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(printf '%s' "$*" | tr '\n\r' '  ')" >>"$LOG"
 }
 
@@ -217,8 +218,8 @@ stuck_report() {
   is_heavy_process "$p" || return 0
   cmd="$(cat "$d/cmd" 2>/dev/null)"; cwd=""
   [[ "$cmd" == *" :: "* ]] && { cwd="${cmd%% :: *}"; cmd="${cmd#* :: }"; }
-  cwd="$(printf '%s' "$cwd" | tr '\n\r\t' '   ')"
-  cmd="$(printf '%s' "$cmd" | tr '\n\r\t' '   ' | cut -c1-200)"
+  cwd="$(redact_text "$cwd" | tr '\n\r\t' '   ')"
+  cmd="$(redact_text "$cmd" | tr '\n\r\t' '   ' | cut -c1-200)"
   read -r child 2>/dev/null <"$AWAKE/$p-$since.child"
   [[ "$child" =~ ^[0-9]+$ ]] && alive "$child" && [[ "$(ps -o ppid= -p "$child" 2>/dev/null | tr -d ' ')" == "$p" ]] || child=""
   log "stuck pid=$p run=${awake}s limit=${STUCK_SECS}s cwd=$cwd cmd=$cmd"
@@ -264,6 +265,130 @@ queue_head() {
   for f in $(ls "$QDIR" 2>/dev/null | sort); do echo "$f"; return; done
 }
 
+# ---------- redaction ----------
+# The rules of app/Sources/HeavyCore/Redactor.swift, for what heavy stores and prints. Both are tested with
+# app/Tests/Fixtures/redaction-cases.tsv, so change them together. The command that runs is never changed.
+
+# what a text has to contain for any rule to apply: most commands never start perl
+REDACT_HINT='token|pass|pwd|secret|credential|cookie|auth|key|dsn|database|://|bearer|basic|sig=|gh[pousr]_|github_pat|sk-|xox|akia|aiza|npm_|glpat|eyj|-----begin'
+suspicious() {
+  local hit=1
+  shopt -s nocasematch
+  [[ "$1" =~ $REDACT_HINT ]] && hit=0
+  shopt -u nocasematch
+  return "$hit"
+}
+
+# redact_perl argv <argument...>   arguments still apart: exactly the secret one goes; prints them joined
+# redact_perl text                 stdin, quoting lost
+# redact_perl log                  stdin, lines of heavy.log
+redact_perl() {
+  /usr/bin/perl /dev/fd/3 "$@" 3<<'PERL'
+use strict;
+my $M = "\xe2\x80\xa2" x 3;
+my $MQ = quotemeta $M;
+my $HEADERS = qr/(?:proxy-)?authorization|set-cookie|cookie|x-api-key|api-key|(?:[A-Za-z0-9]+-)+(?:token|secret|auth|api-key|apikey)/i;
+
+sub secret {
+  my ($name, $variable) = @_;
+  return 0 if $name =~ /^no[-_]|[-_](?:file|path|dir|type|method|mode|provider|stdin|limit|count|ttl|timeout|length|sock)$/i;
+  (my $rest = $name) =~ s/(?:max|min|num|total|thinking|budget|output|input|prompt|completion)[-_]?tokens|tokenizers?|author(?!iz)//gi;
+  return 1 if $rest =~ /token|secret|passw(?:or)?d|passphrase|credential|cookie|api[-_]?key|access[-_]?key|private[-_]?key|auth|database[-_]?url|dsn/i;
+  return $variable && $name =~ /_(?:key|pwd|pass)(?![A-Za-z])/i;
+}
+
+# hides what follows each match of the prefix that the callback accepts; the callback returns the value pattern
+sub hide_values {
+  my ($text, $prefix, $wanted) = @_;
+  my ($out, $copied) = ("", 0);
+  my @found;
+  push @found, [$-[0], $+[0], defined $1 ? $1 : "", defined $2 ? $2 : ""] while $text =~ /$prefix/g;
+  for (@found) {
+    my ($at, $start, $one, $two) = @$_;
+    next if $at < $copied || $start >= length $text;
+    my ($value, $bounded) = $wanted->($text, $at, $start, $one, $two);
+    next unless $value;
+    my $rest = substr($text, $start);
+    next if $rest =~ /^$MQ(?=$|[\s"'&#,])/;
+    my $length = 0;
+    if (!$bounded && $rest =~ /^(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$))/) { $length = $+[0] }
+    elsif ($rest =~ /$value/) { $length = $+[0] }
+    next unless $length;
+    $out .= substr($text, $copied, $start - $copied) . $M;
+    $copied = $start + $length;
+  }
+  return $out . substr($text, $copied);
+}
+
+sub flat {
+  my ($t) = @_;
+  # quoting is lost, so a value may have had blanks: everything up to the next option
+  my $next = qr/^(?:(?!\s+-)[^\n])+/;
+  $t =~ s/-----BEGIN [A-Z0-9 ]*KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*KEY-----|$)/$M/g;
+  $t = hide_values($t, qr/(?<![A-Za-z0-9_-])(?:$HEADERS)["']?[ \t]*:[ \t]*/i, sub {
+    my $before = $_[1] > 0 ? substr($_[0], $_[1] - 1, 1) : "";
+    return (qr/^[^"\n]+/, 1) if $before eq '"';
+    return (qr/^[^'\n]+/, 1) if $before eq "'";
+    return ($next, 0);
+  });
+  $t =~ s/((?:^|[^A-Za-z0-9_])(?:Bearer|bearer|Basic)[ \t]+)(?!$MQ)[A-Za-z0-9._~+\/=-]{6,}/$1$M/g;
+  $t =~ s/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\/\s"']+\@/$1$M\@/g;
+  $t =~ s/([A-Za-z][A-Za-z0-9+.-]*:\/\/)(?!$MQ)[^\/\s"':\@]*:(?![0-9]*(?:[\/\s"']|$))[^\/"'\n]*\@/$1$M\@/g;
+  $t =~ s/([?&](?:[^=&\s"'#]*(?:token|secret|password|passwd|credential|signature|apikey|api[-_]key|access[-_]key|auth)[^=&\s"'#]*|key|sig|pwd)=)(?!$MQ)[^&\s"'#]+/$1$M/gi;
+  $t = hide_values($t, qr/(?<![A-Za-z0-9_-])--([A-Za-z][A-Za-z0-9_-]*)(=|[ \t]+)/, sub {
+    my ($text, $at, $start, $name, $separator) = @_;
+    return () unless secret($name, 0);
+    return () if $separator ne "=" && substr($text, $start, 1) eq "-";
+    return ($next, 0);
+  });
+  $t = hide_values($t, qr/(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_.-]*)=/, sub { secret($_[3], 1) ? ($next, 0) : () });
+  $t =~ s/\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}|xox[a-z]-[A-Za-z0-9-]+|AKIA[0-9A-Z]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,2})/$M/g;
+  return $t;
+}
+
+sub arguments {
+  my @out;
+  my $pending = 0;
+  for my $a (@_) {
+    if ($pending) {
+      $pending = 0;
+      if ($a !~ /^--/) { push @out, $M; next }
+    }
+    if ($a =~ /^--([A-Za-z][A-Za-z0-9_-]*)\z/ && secret($1, 0)) { $pending = 1; push @out, $a }
+    elsif ($a =~ /^(--([A-Za-z][A-Za-z0-9_-]*)=)./s && secret($2, 0)) { push @out, "$1$M" }
+    elsif ($a =~ /^(([A-Za-z_][A-Za-z0-9_.-]*)=)./s && secret($2, 1)) { push @out, "$1$M" }
+    elsif ($a =~ /^(\s*(?:$HEADERS)[ \t]*:[ \t]*)./is) { push @out, "$1$M" }
+    else { push @out, flat($a) }
+  }
+  return join " ", @out;
+}
+
+my $mode = shift @ARGV;
+if ($mode eq "argv") { print arguments(@ARGV) }
+elsif ($mode eq "text") { local $/; my $t = <STDIN>; print flat($t) if defined $t }
+else {
+  while (my $line = <STDIN>) {
+    chomp $line;
+    print $line =~ /^(.*?) cmd=(.*)$/s ? flat($1) . " cmd=" . flat($2) : flat($line), "\n";
+  }
+}
+PERL
+}
+
+# a text whose quoting is lost; prints nothing of it when it cannot be checked
+redact_text() {
+  if suspicious "$1"; then printf '%s' "$1" | redact_perl text 2>/dev/null || printf '•••'
+  else printf '%s' "$1"; fi
+}
+
+# sets SAFE_CMD: the command as it is stored, redacted while its arguments are still apart
+safe_command() {
+  SAFE_CMD="$*"
+  suspicious "$SAFE_CMD" || return 0
+  SAFE_CMD="$(redact_perl argv "$@" 2>/dev/null </dev/null)" || SAFE_CMD=""
+  [[ -n "$SAFE_CMD" ]] || SAFE_CMD="${1##*/} •••"
+}
+
 # ---------- classification (shared by hooks and `heavy classify`) ----------
 
 DEFAULT_INCLUDE='(^|[[:space:]/;&|(])(test|tests|build|typecheck|type-check|tsc|lint|eslint|e2e|vitest|jest|playwright|cypress|mocha|pytest|tox|cargo[[:space:]]+(build|test|check|clippy)|go[[:space:]]+(build|test|vet)|xcodebuild|swift[[:space:]]+(build|test)|gradle|gradlew|mvn|make|bazel|nx[[:space:]]+(run-many|affected)|turbo[[:space:]]+run)([[:space:]:;&|)]|$)|(^|[[:space:]])(npm|pnpm|yarn|bun)[[:space:]]+(install|i|ci|add)([[:space:]]|$)'
@@ -292,6 +417,8 @@ json_escape() {
   local s="$1"
   s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  # other control characters (colour codes in a command) would make the JSON invalid
+  [[ "$s" == *[[:cntrl:]]* ]] && s="$(printf '%s' "$s" | LC_ALL=C tr -d '\000-\037')"
   printf '%s' "$s"
 }
 
@@ -323,7 +450,7 @@ hook() {
     post:nudge) action=nudge ;;
   esac
   [[ -n "$action" ]] || exit 0
-  log "hook  action=$action mode=$mode cwd=$PWD cmd=$(printf '%s' "$cmd" | tr '\n\t' '  ' | cut -c1-200)"
+  log "hook  action=$action mode=$mode cwd=$PWD cmd=$(redact_text "$cmd" | tr '\n\t' '  ' | cut -c1-200)"
   case "$action" in
     wrap)
       local tool_input
@@ -390,7 +517,20 @@ read_session() {
   [[ "$name" == *[[:cntrl:]]* ]] && name="$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\037\177')"
   # cut at 120 characters, not bytes, whatever the locale of the caller is
   (( ${#name} > 120 )) && name="$( (LC_ALL=en_US.UTF-8; printf '%s' "${name:0:120}") 2>/dev/null)"
-  SESSION_NAME="$name"
+  SESSION_NAME="$(redact_text "$name")"
+}
+
+# a JSON string, or null when empty
+json_or_null() { if [[ -n "$1" ]]; then printf '"%s"' "$(json_escape "$1")"; else printf null; fi; }
+
+# the value of one "name=value" line of a ticket
+ticket_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
+
+# reverses encode_field; %25 last
+decode_field() {
+  local s="$1"
+  s="${s//\%20/ }"; s="${s//\%09/$'\t'}"; s="${s//\%0A/$'\n'}"; s="${s//\%22/\"}"; s="${s//\%3D/=}"; s="${s//\%25/%}"
+  printf '%s' "$s"
 }
 
 # ---------- status ----------
@@ -410,10 +550,14 @@ status() {
       local cwd="" cpu rss
       [[ "$cmd" == *" :: "* ]] && cwd="${cmd%% :: *}"
       read -r cpu rss <<<"$(proc_usage "$p")"
+      local sid="" sname=""
+      { IFS= read -r sid; IFS= read -r sname; } 2>/dev/null <"$d/session"
       (( first )) || printf ','; first=0
-      printf '{"pid":%s,"since":%s,"stuck":%s,"cwd":"%s","cpu":%s,"rss":%s,"cmd":"%s"}' "$p" "$since" "$stuck" "$(json_escape "$cwd")" "${cpu:-0}" "${rss:-0}" "$(json_escape "$cmd")"
+      printf '{"pid":%s,"since":%s,"stuck":%s,"cwd":"%s","cpu":%s,"rss":%s,"cmd":"%s","key":"%s-%s","session_id":%s,"session_name":%s}' \
+        "$p" "$since" "$stuck" "$(json_escape "$(redact_text "$cwd")")" "${cpu:-0}" "${rss:-0}" "$(json_escape "$(redact_text "$cmd")")" \
+        "$p" "$since" "$(json_or_null "$sid")" "$(json_or_null "$(redact_text "$sname")")"
     else
-      printf 'running  %6ss  pid %-6s %s\n' "$(( now - since ))" "$p" "$cmd"
+      printf 'running  %6ss  pid %-6s %s\n' "$(( now - since ))" "$p" "$(redact_text "$cmd")"
       [[ "$stuck" == true ]] && printf '         stuck: over %s, not counted towards MIN; stop it with: kill -TERM %s\n' "$(fmt_dur "$STUCK_SECS")" "$p"
     fi
   done
@@ -423,7 +567,10 @@ status() {
     queued=$((queued + 1))
     if (( json )); then
       (( first )) || printf ','; first=0
-      printf '{"pid":%s,"since":%s}' "$p" "${q%%-*}"
+      local t="$QDIR/$q"
+      printf '{"pid":%s,"since":%s,"key":"queue-%s-%s","cwd":%s,"cmd":%s,"session_id":%s,"session_name":%s}' "$p" "${q%%-*}" "$p" "${q%%-*}" \
+        "$(json_or_null "$(redact_text "$(ticket_field "$t" cwd)")")" "$(json_or_null "$(redact_text "$(ticket_field "$t" cmd)")")" \
+        "$(json_or_null "$(ticket_field "$t" session)")" "$(json_or_null "$(redact_text "$(decode_field "$(ticket_field "$t" session_name)")")")"
     else
       printf 'queued   %6ss  pid %s\n' "$(( now - ${q%%-*} ))" "$p"
     fi
@@ -510,7 +657,7 @@ events_cmd() {
   done
   if [[ ! "$limit" =~ ^[0-9]+$ ]]; then echo "heavy: --limit needs a number" >&2; return 2; fi
   if [[ ! -f "$LOG" ]]; then echo '[]'; return 0; fi
-  tail -n "$limit" "$LOG" | awk -F'\t' '
+  tail -n "$limit" "$LOG" | redact_perl log 2>/dev/null | awk -F'\t' '
     function esc(v) { gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v); gsub(/\r/, "\\r", v); gsub(/\t/, "\\t", v); return v }
     BEGIN { printf "["; first = 1 }
     NF >= 2 {
@@ -817,6 +964,8 @@ daemon_cmd() {
   esac
 }
 
+# ---------- history queries ----------
+
 # ---------- shim mode ----------
 
 if [[ -n "${SHIM_TOOL:-}" ]]; then
@@ -861,10 +1010,11 @@ me=$$
 ticket="$QDIR/$(date +%s)-$(printf '%07d' "$me")"
 holder="$DIR/h-$me"
 read_session
+safe_command "$@"
 t_enq=$(date +%s)
 # line 1 is read by cancel and bump; the other lines describe the job
 printf 'v2 %s\nsession=%s\nsession_name=%s\ncwd=%s\ncmd=%s\n' "$(proc_start "$me")" "$SESSION_ID" \
-  "$(encode_field "$SESSION_NAME")" "$(one_line "$PWD")" "$(one_line "$*")" >"$ticket"
+  "$(encode_field "$SESSION_NAME")" "$(one_line "$PWD")" "$(one_line "$SAFE_CMD")" >"$ticket"
 watcher=""
 cleanup() {
   [[ -n "$watcher" ]] && kill "$watcher" 2>/dev/null
@@ -883,7 +1033,7 @@ while :; do
     if (( ok )) && mkdir "$holder" 2>/dev/null; then
       # pid comes last: a sampler that sees it finds the session and the command already there
       printf '%s\n%s\n%s\n' "$SESSION_ID" "$SESSION_NAME" "$t_enq" 2>/dev/null >"$holder/session"
-      printf '%s :: %s\n' "$PWD" "$*" >"$holder/cmd"
+      printf '%s :: %s\n' "$PWD" "$SAFE_CMD" >"$holder/cmd"
       echo "$me" >"$holder/pid"
       since_key="$(stat -f %m "$holder" 2>/dev/null || echo 0)"   # the directory is not touched again
       printf '%s 0\n' "$(now_epoch)" >"$AWAKE/$me-$since_key"
@@ -895,7 +1045,7 @@ while :; do
 done
 
 t_start=$(date +%s)
-cmd_short="$(printf '%s' "$*" | tr '\n\t' '  ' | cut -c1-200)"
+cmd_short="$(printf '%s' "$SAFE_CMD" | tr '\n\t' '  ' | cut -c1-200)"
 log "start pid=$me wait=$((t_start - t_enq))s holders=$((h + 1)) warm=$young cpu=$busy/$NCPU free=${free}% why=$why key=$me-$since_key session=$SESSION_ID session_name=$(encode_field "$SESSION_NAME") cwd=$PWD cmd=$cmd_short"
 # run the child in the background so INT/TERM can be forwarded immediately; <&0 keeps stdin
 HEAVY_LOCK_HELD=1 "$@" <&0 &

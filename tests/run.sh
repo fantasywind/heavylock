@@ -145,6 +145,8 @@ out="$(input default "$heavy_cmd" | "$HEAVY" hook pre)"
 check "wrap falls back to deny where it would skip a permission prompt" '[[ "$out" == *\"deny\"* ]]'
 check "hook decisions are logged" '[[ $(grep -c $'"'"'\thook'"'"' "$HEAVY_HOME/heavy.log") -ge 4 ]]'
 
+JSONV() { /usr/bin/perl -MJSON::PP -e 'local $/; decode_json(scalar <STDIN>)' 2>/dev/null; }
+
 echo "status"
 fresh status
 export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_TEST_PRESSURE=1 HEAVY_TEST_FREE=90 HEAVY_TEST_SWAP="8.5 9.2"
@@ -156,7 +158,7 @@ sleep 1.5
 out="$(HEAVY_TEST_PRESSURE=2 "$HEAVY" status)"
 check "status explains memory pressure with swap" '[[ "$out" == *"waiting: memory pressure (level 2), swap 8.5/9.2 GB"* ]]' "$out"
 out="$(HEAVY_TEST_PRESSURE=2 "$HEAVY" status --json)"
-check "status --json lists blocked_by codes" '[[ "$out" == *"\"blocked_by\":[\"memory-pressure\"]"* ]] && printf "%s" "$out" | /usr/bin/plutil -convert xml1 -o /dev/null -' "$out"
+check "status --json lists blocked_by codes" '[[ "$out" == *"\"blocked_by\":[\"memory-pressure\"]"* ]] && printf "%s" "$out" | JSONV' "$out"
 out="$(HEAVY_TEST_FREE=10 HEAVY_TEST_BUSY=999 HEAVY_MAX=1 "$HEAVY" status --json)"
 check "status --json lists every blocking rule" '[[ "$out" == *"\"blocked_by\":[\"max-jobs\",\"cpu\",\"low-memory\"]"* ]]' "$out"
 out="$("$HEAVY" status)"
@@ -167,7 +169,7 @@ wait "$a"
 echo "status json, usage, events"
 fresh json
 export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
-JSONV() { /usr/bin/plutil -convert xml1 -o /dev/null - 2>/dev/null; }
+JSONV() { /usr/bin/perl -MJSON::PP -e 'local $/; decode_json(scalar <STDIN>)' 2>/dev/null; }
 "$HEAVY" sleep 6 & a=$!
 sleep 1.5
 out="$("$HEAVY" status --json)"
@@ -611,6 +613,78 @@ kill -TERM "$a"; wait "$a" 2>/dev/null
 check "the end line of a terminated job carries its key" '[[ "$(tail -1 "$HEAVY_HOME/heavy.log")" == *"rc=143(TERM) key=$a-"*" cmd=sleep 20" ]]' "$(tail -1 "$HEAVY_HOME/heavy.log")"
 unset CLAUDE_CODE_SESSION_ID CLAUDE_PID
 export CLAUDE_CONFIG_DIR="$TMP/claude"
+
+echo "status of jobs"
+fresh query
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
+export CLAUDE_CODE_SESSION_ID=00000000-0000-4000-8000-000000000009 CLAUDE_PID=909 CLAUDE_CONFIG_DIR="$TMP/query-claude"
+mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
+printf '{"sessionId":"%s","name":"Status 100%% check","nameSource":"user"}' "$CLAUDE_CODE_SESSION_ID" >"$CLAUDE_CONFIG_DIR/sessions/909.json"
+export HEAVY_MAX=1
+"$HEAVY" sh -c 'sleep 5' TOKEN=ghp_running & a=$!
+waitfor '[[ $(starts) == 1 ]]' 50
+"$HEAVY" true --password hunter2 https://me:pw@example.com/x & b=$!
+sleep 1.3
+out="$("$HEAVY" status --json)"
+check "status --json names the key and session of running and queued jobs" '[[ "$out" == *"\"key\":\"$a-"*"\"session_id\":\"$CLAUDE_CODE_SESSION_ID\",\"session_name\":\"Status 100% check\""*"\"queued\":[{\"pid\":$b,"*"\"key\":\"queue-$b-"*"\"cwd\":\"$PWD\""*"\"session_name\":\"Status 100% check\"}]"* ]] && printf "%s" "$out" | JSONV' "$out"
+check "status --json hides secrets in commands" '[[ "$out" != *ghp_running* && "$out" != *hunter2* && "$out" != *me:pw* && "$out" == *"TOKEN=•••"* && "$out" == *"--password ••• https://•••@example.com/x"* ]]' "$out"
+# a ticket as heavy 0.3.2 wrote it
+t="$HEAVY_HOME/queue/$(ls "$HEAVY_HOME/queue")"
+printf '%s\n' "$(sed -n 1p "$t")" >"$t"
+out="$("$HEAVY" status --json)"
+check "an old ticket has nulls" '[[ "$out" == *"\"cwd\":null,\"cmd\":null,\"session_id\":null,\"session_name\":null}]"* ]] && printf "%s" "$out" | JSONV' "$out"
+wait "$a" "$b"
+out="$("$HEAVY" events --json)"
+check "events --json hides secrets" '[[ "$out" != *ghp_running* && "$out" != *hunter2* && "$out" != *me:pw* ]] && printf "%s" "$out" | JSONV' "$out"
+check "the log holds the redacted command and is readable by the owner only" '! grep -qE "hunter2|ghp_running|me:pw" "$HEAVY_HOME/heavy.log" && grep -q "password •••" "$HEAVY_HOME/heavy.log" && [[ "$(stat -f %Lp "$HEAVY_HOME/heavy.log")" == 600 ]]' "$(cat "$HEAVY_HOME/heavy.log")"
+"$HEAVY" printf 'colour\033[0m' >/dev/null
+out="$("$HEAVY" events --json)"
+check "a control character in a command keeps the JSON valid" 'printf "%s" "$out" | JSONV'
+unset CLAUDE_CODE_SESSION_ID CLAUDE_PID HEAVY_MAX
+export CLAUDE_CONFIG_DIR="$TMP/claude"
+
+echo "redaction"
+cases="$ROOT/app/Tests/Fixtures/redaction-cases.tsv"
+json() { /usr/bin/perl -MJSON::PP -e 'local $/; my $j = decode_json(scalar <STDIN>); binmode STDOUT, ":utf8"; print "$_->{cmd}\n" for @$j'; }
+# argv cases: run for real, then read what was stored
+fresh redact-argv
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
+: >"$TMP/argv.expected"
+while IFS=$'\t' read -r kind input expected; do
+  [[ "$kind" == argv ]] || continue
+  IFS=$'\x1f' read -r -a words <<<"${input//␟/$'\x1f'}"
+  "$HEAVY" "${words[@]}"
+  printf '%s\n' "$expected" >>"$TMP/argv.expected"
+done <"$cases"
+sed -n 's/^.*'$'\t''start .* cmd=//p' "$HEAVY_HOME/heavy.log" >"$TMP/argv.got"
+check "stored commands hide exactly the secret arguments ($(wc -l <"$TMP/argv.expected" | tr -d ' ') cases)" 'diff "$TMP/argv.expected" "$TMP/argv.got" >"$TMP/diff"' "$(diff "$TMP/argv.expected" "$TMP/argv.got" | head -12)"
+# flat cases: as an older heavy logged them, read through events --json
+fresh redact-flat
+awk -F'\t' '$1 == "flat" { printf "2026-01-01 00:00:00\tstart pid=1 wait=0s cwd=/w cmd=%s\n", $2 }' "$cases" >"$TMP/flat.log"
+awk -F'\t' '$1 == "flat" { print $3 }' "$cases" >"$TMP/flat.expected"
+mkdir -p "$HEAVY_HOME"; cp "$TMP/flat.log" "$HEAVY_HOME/heavy.log"
+"$HEAVY" events --json --limit 1000 | json >"$TMP/flat.got"
+check "events --json applies the same rules to old lines ($(wc -l <"$TMP/flat.expected" | tr -d ' ') cases)" 'diff "$TMP/flat.expected" "$TMP/flat.got" >/dev/null' "$(diff "$TMP/flat.expected" "$TMP/flat.got" | head -12)"
+
+fresh redact-run
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
+printf '#!/bin/sh\nfor a; do printf "[%%s]" "$a"; done\n' >"$TMP/argdump"; chmod +x "$TMP/argdump"
+out="$("$HEAVY" "$TMP/argdump" --password 'two words' 'TOKEN=a b' -H 'Cookie: x=1; y=2')"
+check "the command that runs gets its arguments unchanged" '[[ "$out" == "[--password][two words][TOKEN=a b][-H][Cookie: x=1; y=2]" ]]' "$out"
+check "and nothing of them is stored" '! grep -qE "two words|a b|x=1" "$HEAVY_HOME/heavy.log"' "$(cat "$HEAVY_HOME/heavy.log")"
+out="$("$HEAVY" sh -c 'cat "$HEAVY_HOME"/holders/*/cmd' --token s3cr3t)"
+check "the holder is redacted while the job runs" '[[ "$out" == *"--token •••" && "$out" != *s3cr3t* ]]' "$out"
+# without perl nothing of a suspicious command is stored, and it still runs
+sed 's#/usr/bin/perl /dev/fd/3#/nonexistent/perl /dev/fd/3#' "$HEAVY" >"$TMP/heavy-noperl"; chmod +x "$TMP/heavy-noperl"
+fresh redact-noperl
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
+out="$("$TMP/heavy-noperl" "$TMP/argdump" --token s3cr3t 2>"$TMP/err")"; rc=$?
+check "when redaction fails only the program name is stored and the command still runs" '[[ $rc == 0 && "$out" == "[--token][s3cr3t]" && ! -s "$TMP/err" ]] && grep -q "cmd=argdump •••" "$HEAVY_HOME/heavy.log" && ! grep -q s3cr3t "$HEAVY_HOME/heavy.log"' "rc=$rc $(cat "$TMP/err" "$HEAVY_HOME/heavy.log")"
+export HEAVY_AGENT_MODE=enforce
+printf '{"tool_input":{"command":"API_KEY=s3cr3t pnpm test"}}' | "$HEAVY" hook pre >/dev/null
+check "the hook log line is redacted" 'grep -q "action=deny.*API_KEY=•••" "$HEAVY_HOME/heavy.log" && ! grep -q s3cr3t "$HEAVY_HOME/heavy.log"'
+unset HEAVY_AGENT_MODE HEAVY_MAX HEAVY_TEST_BUSY
+
 
 rm -rf "$TMP"
 echo

@@ -128,7 +128,7 @@ extension Sampler {
             let endEv = endEvent(pid, from: start, until: (ended ?? now) + 10)
             let s = task.flatMap { stat[$0.key] }
             return UsageJob(start: start, end: endEv?.ts ?? ended ?? now, wait: wait, rc: endEv?.rc, running: task != nil ? (ended == nil && endEv == nil) : endEv == nil,
-                            cmd: cmd, peakCpu: s?.cpuMax ?? 0, peakRss: s?.rss ?? 0, coreHours: (s?.cpuSum ?? 0) / 100 * 5 / 3600)
+                            cmd: Redactor.redact(cmd).text, peakCpu: s?.cpuMax ?? 0, peakRss: s?.rss ?? 0, coreHours: (s?.cpuSum ?? 0) / 100 * 5 / 3600)
         }
         var jobs: [UsageJob] = starts.map { ev in
             let i = taskRows.firstIndex { $0.pid == ev.pid && abs($0.started - ev.ts) <= 10 }

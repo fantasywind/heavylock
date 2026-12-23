@@ -32,7 +32,7 @@ struct ShowQuery {
         if let session = holder?.session ?? row?.session, !session.isEmpty {
             let latest = try db?.rows("SELECT session_name FROM tasks WHERE session_id=? AND session_name IS NOT NULL ORDER BY started DESC LIMIT 1", [session])
                 .first?.first as? String
-            if latest != holder?.sessionName ?? row?.sessionName { currentName = latest }
+            if latest != holder?.sessionName ?? row?.sessionName { currentName = Redactor.shown(latest) }
         }
 
         let points = try db?.rows("SELECT ts, cpu, rss FROM samples WHERE key=? ORDER BY ts", [key]).compactMap { r -> (ts: Double, cpu: Double, rss: Double)? in

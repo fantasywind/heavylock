@@ -1,0 +1,188 @@
+# <kind>\t<input>\t<expected>. Read by tests/run.sh and RedactorTests; both implementations must agree.
+# argv: arguments separated by U+241F, the first is always `true`; flat: one string whose quoting is lost.
+argv	true␟--token␟s3cr3t␟--verbose	true --token ••• --verbose
+argv	true␟--token=s3cr3t	true --token=•••
+flat	tool --token s3cr3t --verbose	tool --token ••• --verbose
+argv	true␟--github-token␟s3cr3t␟--verbose	true --github-token ••• --verbose
+argv	true␟--github-token=s3cr3t	true --github-token=•••
+flat	tool --github-token s3cr3t --verbose	tool --github-token ••• --verbose
+argv	true␟--authToken␟s3cr3t␟--verbose	true --authToken ••• --verbose
+argv	true␟--authToken=s3cr3t	true --authToken=•••
+flat	tool --authToken s3cr3t --verbose	tool --authToken ••• --verbose
+argv	true␟--API-KEY␟s3cr3t␟--verbose	true --API-KEY ••• --verbose
+argv	true␟--API-KEY=s3cr3t	true --API-KEY=•••
+flat	tool --API-KEY s3cr3t --verbose	tool --API-KEY ••• --verbose
+argv	true␟--db-password␟s3cr3t␟--verbose	true --db-password ••• --verbose
+argv	true␟--db-password=s3cr3t	true --db-password=•••
+flat	tool --db-password s3cr3t --verbose	tool --db-password ••• --verbose
+argv	true␟--passwd␟s3cr3t␟--verbose	true --passwd ••• --verbose
+argv	true␟--passwd=s3cr3t	true --passwd=•••
+flat	tool --passwd s3cr3t --verbose	tool --passwd ••• --verbose
+argv	true␟--passphrase␟s3cr3t␟--verbose	true --passphrase ••• --verbose
+argv	true␟--passphrase=s3cr3t	true --passphrase=•••
+flat	tool --passphrase s3cr3t --verbose	tool --passphrase ••• --verbose
+argv	true␟--client-secret-value␟s3cr3t␟--verbose	true --client-secret-value ••• --verbose
+argv	true␟--client-secret-value=s3cr3t	true --client-secret-value=•••
+flat	tool --client-secret-value s3cr3t --verbose	tool --client-secret-value ••• --verbose
+argv	true␟--aws-secret-access-key␟s3cr3t␟--verbose	true --aws-secret-access-key ••• --verbose
+argv	true␟--aws-secret-access-key=s3cr3t	true --aws-secret-access-key=•••
+flat	tool --aws-secret-access-key s3cr3t --verbose	tool --aws-secret-access-key ••• --verbose
+argv	true␟--private-key␟s3cr3t␟--verbose	true --private-key ••• --verbose
+argv	true␟--private-key=s3cr3t	true --private-key=•••
+flat	tool --private-key s3cr3t --verbose	tool --private-key ••• --verbose
+argv	true␟--credential␟s3cr3t␟--verbose	true --credential ••• --verbose
+argv	true␟--credential=s3cr3t	true --credential=•••
+flat	tool --credential s3cr3t --verbose	tool --credential ••• --verbose
+argv	true␟--credentials-json␟s3cr3t␟--verbose	true --credentials-json ••• --verbose
+argv	true␟--credentials-json=s3cr3t	true --credentials-json=•••
+flat	tool --credentials-json s3cr3t --verbose	tool --credentials-json ••• --verbose
+argv	true␟--auth␟s3cr3t␟--verbose	true --auth ••• --verbose
+argv	true␟--auth=s3cr3t	true --auth=•••
+flat	tool --auth s3cr3t --verbose	tool --auth ••• --verbose
+argv	true␟--session-cookie␟s3cr3t␟--verbose	true --session-cookie ••• --verbose
+argv	true␟--session-cookie=s3cr3t	true --session-cookie=•••
+flat	tool --session-cookie s3cr3t --verbose	tool --session-cookie ••• --verbose
+argv	true␟--tokenizer␟fast	true --tokenizer fast
+flat	tool --tokenizer fast	tool --tokenizer fast
+argv	true␟--tokenizer=fast	true --tokenizer=fast
+flat	tool --tokenizer=fast	tool --tokenizer=fast
+argv	true␟--max-tokens␟100	true --max-tokens 100
+flat	tool --max-tokens 100	tool --max-tokens 100
+argv	true␟--max-tokens=100	true --max-tokens=100
+flat	tool --max-tokens=100	tool --max-tokens=100
+argv	true␟--num_tokens␟5	true --num_tokens 5
+flat	tool --num_tokens 5	tool --num_tokens 5
+argv	true␟--token-limit␟10	true --token-limit 10
+flat	tool --token-limit 10	tool --token-limit 10
+argv	true␟--auth-type␟basic	true --auth-type basic
+flat	tool --auth-type basic	tool --auth-type basic
+argv	true␟--auth-mode=oidc	true --auth-mode=oidc
+flat	tool --auth-mode=oidc	tool --auth-mode=oidc
+argv	true␟--token-file␟/etc/t	true --token-file /etc/t
+flat	tool --token-file /etc/t	tool --token-file /etc/t
+argv	true␟--db-password-file␟/run/secrets/db	true --db-password-file /run/secrets/db
+flat	tool --db-password-file /run/secrets/db	tool --db-password-file /run/secrets/db
+argv	true␟--password-stdin␟image	true --password-stdin image
+flat	tool --password-stdin image	tool --password-stdin image
+argv	true␟--no-auth␟build	true --no-auth build
+flat	tool --no-auth build	tool --no-auth build
+argv	true␟--author␟someone	true --author someone
+flat	tool --author someone	tool --author someone
+argv	true␟--cache-key␟v1	true --cache-key v1
+flat	tool --cache-key v1	tool --cache-key v1
+flat	MAX_TOKENS=100 make	MAX_TOKENS=100 make
+flat	AUTH_TYPE=basic make	AUTH_TYPE=basic make
+flat	TOKEN_FILE=/etc/t make	TOKEN_FILE=/etc/t make
+flat	NODE_ENV=production make	NODE_ENV=production make
+flat	GIT_AUTHOR_NAME=someone make	GIT_AUTHOR_NAME=someone make
+flat	make TOKENS	make TOKENS
+flat	make basic tests	make basic tests
+flat	task-runner-configuration	task-runner-configuration
+flat	npm run secret:rotate	npm run secret:rotate
+flat	git show 3f2a9c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c	git show 3f2a9c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c
+flat	echo npm_config_registry npm_lifecycle_event	echo npm_config_registry npm_lifecycle_event
+flat	curl http://localhost:3000/a@b	curl http://localhost:3000/a@b
+flat	curl https://example.com/?page=2&q=x	curl https://example.com/?page=2&q=x
+argv	true␟--password␟two words␟file.txt	true --password ••• file.txt
+argv	true␟--db-password=two words␟file.txt	true --db-password=••• file.txt
+argv	true␟--token␟-starts-with-a-dash␟x	true --token ••• x
+argv	true␟--token␟--verbose	true --token --verbose
+argv	true␟PASSWORD=two words␟make	true PASSWORD=••• make
+argv	true␟-e␟DB_PASSWORD=a b c␟image	true -e DB_PASSWORD=••• image
+argv	true␟-H␟Authorization: Bearer abc def␟https://example.com	true -H Authorization: ••• https://example.com
+argv	true␟bash␟-c␟tool --token abc --x && make	true bash -c tool --token ••• --x && make
+flat	tool --password two words	tool --password •••
+flat	tool --password two words --verbose a	tool --password ••• --verbose a
+flat	tool --token abc && make	tool --token •••
+flat	PASSWORD=two words make	PASSWORD=•••
+flat	GITHUB_TOKEN=abc123 -x make	GITHUB_TOKEN=••• -x make
+flat	A=1 TOKEN=x make	A=1 TOKEN=•••
+flat	cd web && API_KEY=k run	cd web && API_KEY=•••
+flat	tool --client-secret "a b" x	tool --client-secret ••• x
+flat	SECRET="a b" make	SECRET=••• make
+flat	API_KEY="cut off	API_KEY=•••
+flat	make SIGNING_KEY=k1	make SIGNING_KEY=•••
+flat	make MYSQL_PWD=k1	make MYSQL_PWD=•••
+flat	make DATABASE_URL=postgres://h/db	make DATABASE_URL=•••
+flat	make db_password=abc	make db_password=•••
+flat	cmake -DDB_PASSWORD=abc	cmake -DDB_PASSWORD=•••
+flat	GITHUB_TOKEN=••• pnpm install	GITHUB_TOKEN=••• pnpm install
+flat	tool --token ••• file.txt	tool --token ••• file.txt
+flat	curl -H Authorization: ••• https://example.com	curl -H Authorization: ••• https://example.com
+argv	true␟-H␟Authorization: s3cr3t more; b=2␟u	true -H Authorization: ••• u
+flat	curl -H Authorization: s3cr3t more; b=2 -v u	curl -H Authorization: ••• -v u
+argv	true␟-H␟Proxy-Authorization: s3cr3t more; b=2␟u	true -H Proxy-Authorization: ••• u
+flat	curl -H Proxy-Authorization: s3cr3t more; b=2 -v u	curl -H Proxy-Authorization: ••• -v u
+argv	true␟-H␟Cookie: s3cr3t more; b=2␟u	true -H Cookie: ••• u
+flat	curl -H Cookie: s3cr3t more; b=2 -v u	curl -H Cookie: ••• -v u
+argv	true␟-H␟Set-Cookie: s3cr3t more; b=2␟u	true -H Set-Cookie: ••• u
+flat	curl -H Set-Cookie: s3cr3t more; b=2 -v u	curl -H Set-Cookie: ••• -v u
+argv	true␟-H␟X-Api-Key: s3cr3t more; b=2␟u	true -H X-Api-Key: ••• u
+flat	curl -H X-Api-Key: s3cr3t more; b=2 -v u	curl -H X-Api-Key: ••• -v u
+argv	true␟-H␟X-Auth-Token: s3cr3t more; b=2␟u	true -H X-Auth-Token: ••• u
+flat	curl -H X-Auth-Token: s3cr3t more; b=2 -v u	curl -H X-Auth-Token: ••• -v u
+argv	true␟-H␟Private-Token: s3cr3t more; b=2␟u	true -H Private-Token: ••• u
+flat	curl -H Private-Token: s3cr3t more; b=2 -v u	curl -H Private-Token: ••• -v u
+argv	true␟-H␟x-client-secret: s3cr3t more; b=2␟u	true -H x-client-secret: ••• u
+flat	curl -H x-client-secret: s3cr3t more; b=2 -v u	curl -H x-client-secret: ••• -v u
+flat	curl -H Authorization: Bearer abc, def=ghi	curl -H Authorization: •••
+flat	curl -H Authorization: Basic abc, def=ghi	curl -H Authorization: •••
+flat	curl -H Authorization: token abc, def=ghi	curl -H Authorization: •••
+flat	curl -H Authorization: Digest abc, def=ghi	curl -H Authorization: •••
+flat	curl -H Authorization: AWS4-HMAC-SHA256 abc, def=ghi	curl -H Authorization: •••
+flat	curl -H Authorization: ApiKey abc, def=ghi	curl -H Authorization: •••
+flat	curl -H "Authorization: xyz" u	curl -H "Authorization: •••" u
+flat	curl -H "Cookie: a=b; c=d" u	curl -H "Cookie: •••" u
+flat	send Bearer abcdef123456	send Bearer •••
+argv	true␟--header=Authorization: token abc	true --header=Authorization: •••
+flat	git clone https://user:p@ss@example.com/a.git	git clone https://•••@example.com/a.git
+flat	curl redis://:pw@host:6379	curl redis://•••@host:6379
+flat	psql postgres://admin:two words@db/x	psql postgres://•••@db/x
+flat	curl https://example.com/p?a=1&token=s3cr3t&b=2	curl https://example.com/p?a=1&token=•••&b=2
+argv	true␟https://example.com/p?token=s3cr3t	true https://example.com/p?token=•••
+flat	curl https://example.com/p?a=1&access_token=s3cr3t&b=2	curl https://example.com/p?a=1&access_token=•••&b=2
+argv	true␟https://example.com/p?access_token=s3cr3t	true https://example.com/p?access_token=•••
+flat	curl https://example.com/p?a=1&api_key=s3cr3t&b=2	curl https://example.com/p?a=1&api_key=•••&b=2
+argv	true␟https://example.com/p?api_key=s3cr3t	true https://example.com/p?api_key=•••
+flat	curl https://example.com/p?a=1&apikey=s3cr3t&b=2	curl https://example.com/p?a=1&apikey=•••&b=2
+argv	true␟https://example.com/p?apikey=s3cr3t	true https://example.com/p?apikey=•••
+flat	curl https://example.com/p?a=1&key=s3cr3t&b=2	curl https://example.com/p?a=1&key=•••&b=2
+argv	true␟https://example.com/p?key=s3cr3t	true https://example.com/p?key=•••
+flat	curl https://example.com/p?a=1&secret=s3cr3t&b=2	curl https://example.com/p?a=1&secret=•••&b=2
+argv	true␟https://example.com/p?secret=s3cr3t	true https://example.com/p?secret=•••
+flat	curl https://example.com/p?a=1&client_secret=s3cr3t&b=2	curl https://example.com/p?a=1&client_secret=•••&b=2
+argv	true␟https://example.com/p?client_secret=s3cr3t	true https://example.com/p?client_secret=•••
+flat	curl https://example.com/p?a=1&password=s3cr3t&b=2	curl https://example.com/p?a=1&password=•••&b=2
+argv	true␟https://example.com/p?password=s3cr3t	true https://example.com/p?password=•••
+flat	curl https://example.com/p?a=1&auth=s3cr3t&b=2	curl https://example.com/p?a=1&auth=•••&b=2
+argv	true␟https://example.com/p?auth=s3cr3t	true https://example.com/p?auth=•••
+flat	curl https://example.com/p?a=1&sig=s3cr3t&b=2	curl https://example.com/p?a=1&sig=•••&b=2
+argv	true␟https://example.com/p?sig=s3cr3t	true https://example.com/p?sig=•••
+flat	curl https://example.com/p?a=1&X-Amz-Signature=s3cr3t&b=2	curl https://example.com/p?a=1&X-Amz-Signature=•••&b=2
+argv	true␟https://example.com/p?X-Amz-Signature=s3cr3t	true https://example.com/p?X-Amz-Signature=•••
+flat	curl https://example.com/p?a=1&X-Amz-Credential=s3cr3t&b=2	curl https://example.com/p?a=1&X-Amz-Credential=•••&b=2
+argv	true␟https://example.com/p?X-Amz-Credential=s3cr3t	true https://example.com/p?X-Amz-Credential=•••
+flat	x ghp_abc123 y	x ••• y
+argv	true␟ghp_abc123	true •••
+flat	x gho_abc y	x ••• y
+argv	true␟gho_abc	true •••
+flat	x ghs_abc y	x ••• y
+argv	true␟ghs_abc	true •••
+flat	x github_pat_11AA_bb y	x ••• y
+argv	true␟github_pat_11AA_bb	true •••
+flat	x sk-abcdefgh1234 y	x ••• y
+argv	true␟sk-abcdefgh1234	true •••
+flat	x xoxb-1-2-abc y	x ••• y
+argv	true␟xoxb-1-2-abc	true •••
+flat	x AKIAABCDEFGH1234 y	x ••• y
+argv	true␟AKIAABCDEFGH1234	true •••
+flat	x AIzaSyA1234567 y	x ••• y
+argv	true␟AIzaSyA1234567	true •••
+flat	x npm_abcdefghij1234567890 y	x ••• y
+argv	true␟npm_abcdefghij1234567890	true •••
+flat	x glpat-ab_c-d y	x ••• y
+argv	true␟glpat-ab_c-d	true •••
+flat	x eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig-_1 y	x ••• y
+argv	true␟eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig-_1	true •••
+flat	run -----BEGIN RSA PRIVATE KEY----- abc -----END RSA PRIVATE KEY----- end	run ••• end
+flat	run -----BEGIN PRIVATE KEY----- cut	run •••

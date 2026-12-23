@@ -13,7 +13,7 @@ struct Job {
     static let listCommandLimit = 200
     static let showCommandLimit = 4000
     /// heavy.log keeps this many bytes of a command
-    private static let logCut = 200
+    static let logCut = 200
     /// shorter jobs have no usable CPU or memory figures
     private static let minSampled = 5
 
@@ -84,15 +84,16 @@ struct Job {
             "session": .object([
                 "status": .string(status),
                 "id": .of(session.flatMap { $0.isEmpty ? nil : $0 }),
-                "name": .of(name),
+                "name": .of(Redactor.shown(name)),
             ]),
-            "project": .of(project?.project),
-            "worktree": .of(project?.worktree),
-            "cwd": .of(cwd),
+            "project": .of(Redactor.shown(project?.project)),
+            "worktree": .of(Redactor.shown(project?.worktree)),
+            "cwd": .of(Redactor.shown(cwd)),
             "command": .of(safe.map { String($0.text.prefix(commandLimit)) }),
             "command_label": .of(safe.map { CommandLabel.make($0.text) }),
             "command_truncated": .bool(cut || (safe?.text.count ?? 0) > commandLimit),
-            "command_redacted": .bool(safe?.redacted ?? false),
+            // new records are stored redacted already, so the mark counts too
+            "command_redacted": .bool(safe.map { $0.redacted || $0.text.contains(Redactor.mark) } ?? false),
             "queued_at": .of(queuedAt),
             "started_at": .of(started),
             "ended_at": .of(ended),

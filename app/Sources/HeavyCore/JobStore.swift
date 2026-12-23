@@ -36,7 +36,8 @@ struct JobRecord: Equatable {
         guard let pid = number("pid") else { return nil }
         var record = JobRecord(isStart: kind == "start", ts: ts, pid: pid, wait: number("wait"), run: number("run"), rc: number("rc"))
         if let cwdAt, let cmdAt, cwdAt.upperBound <= cmdAt.lowerBound { record.cwd = String(rest[cwdAt.upperBound..<cmdAt.lowerBound]) }
-        record.cmd = cmdAt.map { String(rest[$0.upperBound...]) }
+        // heavy redacts before it logs; lines of older versions are redacted here
+        record.cmd = cmdAt.map { String(rest[$0.upperBound...]) }.map { Redactor.redact($0, cut: $0.utf8.count >= 200).text }
         record.key = fields["key"].flatMap { startOfKey($0) == nil ? nil : $0 }
         record.session = fields["session"]
         record.sessionName = fields["session_name"].flatMap { $0.isEmpty ? nil : ($0.removingPercentEncoding ?? $0) }
