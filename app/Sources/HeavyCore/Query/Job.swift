@@ -58,13 +58,15 @@ struct Job {
         default: status = name == nil ? "unnamed" : "known"
         }
 
-        let cwd = [ticket?.cwd, holder?.cwd, row?.cwd, waiting?.cwd].compactMap { $0 }.first { !$0.isEmpty }
+        let folders: [String?] = [ticket?.cwd, holder?.cwd, row?.cwd, waiting?.cwd]
+        let cwd: String? = folders.compactMap { $0 }.first { !$0.isEmpty }
         let label = row.flatMap { $0.project.isEmpty ? nil : $0.project } ?? cwd.map(context.project)
         let project = label.map(ProjectLabel.split)
 
         // the longest copy: the log, and so an imported row, may have only the start of the command
-        let raw = [ticket?.cmd, holder?.cmd, row?.cmd, waiting?.cmd].compactMap { $0 }
-            .max { $0.utf8.count < $1.utf8.count }.flatMap { $0.isEmpty ? nil : $0 }
+        let copies: [String?] = [ticket?.cmd, holder?.cmd, row?.cmd, waiting?.cmd]
+        let longest: String? = copies.compactMap { $0 }.max { $0.utf8.count < $1.utf8.count }
+        let raw: String? = longest.flatMap { $0.isEmpty ? nil : $0 }
         let cut = holder == nil && ticket == nil && (row?.samples ?? 0) == 0 && (raw?.utf8.count ?? 0) >= Self.logCut
         let safe = raw.map { Redactor.redact($0.replacingOccurrences(of: "\n", with: " "), cut: cut) }
 
@@ -74,37 +76,54 @@ struct Job {
             stuck = parts.count == 2 && (Int(parts[1]) ?? 0) > context.config.stuckSecs
         }
 
-        return .object([
+        // Each value has its type here: older compilers give up on one large literal full of closures.
+        let state: String = queued ? "queued" : running ? "running" : "ended"
+        let id: String? = session.flatMap { $0.isEmpty ? nil : $0 }
+        let command: String? = safe.map { String($0.text.prefix(commandLimit)) }
+        let commandLabel: String? = safe.map { CommandLabel.make($0.text) }
+        let truncated: Bool = cut || (safe?.text.count ?? 0) > commandLimit
+        // new records are stored redacted already, so the mark counts too
+        let redacted: Bool = safe.map { $0.redacted || $0.text.contains(Redactor.mark) } ?? false
+        let cores: Double? = current.map { $0.cpu / 100 }
+        let peakCpu: Double? = stored.map { max($0.peakCpu, current?.cpu ?? 0) }
+        let coresPeak: Double? = peakCpu.map { $0 / 100 }
+        let coresAverage: Double? = stored.map { $0.sumCpu / Double($0.samples) / 100 }
+        let coreHours: Double? = stored.map { $0.sumCpu / 100 * 5 / 3600 }
+        let memory: Int? = current.map { Query.whole($0.rss * 1024) }
+        let peakRss = stored.map { max($0.peakRss, current?.rss ?? 0) }
+        let memoryPeak: Int? = peakRss.map { Query.whole($0 * 1024) }
+        let sessionJSON: JSON = .object([
+            "status": .string(status),
+            "id": .of(id),
+            "name": .of(Redactor.shown(name)),
+        ])
+        let fields: [String: JSON] = [
             "key": .string(key),
             "pid": .int(pid),
-            "state": .string(queued ? "queued" : running ? "running" : "ended"),
+            "state": .string(state),
             "result": .of(result),
             "exit_code": .of(exitCode),
             "stuck": .bool(stuck),
-            "session": .object([
-                "status": .string(status),
-                "id": .of(session.flatMap { $0.isEmpty ? nil : $0 }),
-                "name": .of(Redactor.shown(name)),
-            ]),
+            "session": sessionJSON,
             "project": .of(Redactor.shown(project?.project)),
             "worktree": .of(Redactor.shown(project?.worktree)),
             "cwd": .of(Redactor.shown(cwd)),
-            "command": .of(safe.map { String($0.text.prefix(commandLimit)) }),
-            "command_label": .of(safe.map { CommandLabel.make($0.text) }),
-            "command_truncated": .bool(cut || (safe?.text.count ?? 0) > commandLimit),
-            // new records are stored redacted already, so the mark counts too
-            "command_redacted": .bool(safe.map { $0.redacted || $0.text.contains(Redactor.mark) } ?? false),
+            "command": .of(command),
+            "command_label": .of(commandLabel),
+            "command_truncated": .bool(truncated),
+            "command_redacted": .bool(redacted),
             "queued_at": .of(queuedAt),
             "started_at": .of(started),
             "ended_at": .of(ended),
             "wait_seconds": .of(wait),
             "run_seconds": .of(run),
-            "cpu_cores": .of(current.map { $0.cpu / 100 }, places: 2),
-            "cpu_cores_peak": .of(stored.map { max($0.peakCpu, current?.cpu ?? 0) / 100 }, places: 2),
-            "cpu_cores_avg": .of(stored.map { $0.sumCpu / Double($0.samples) / 100 }, places: 2),
-            "core_hours": .of(stored.map { $0.sumCpu / 100 * 5 / 3600 }, places: 4),
-            "memory_bytes": .of(current.map { Query.whole($0.rss * 1024) }),
-            "memory_bytes_peak": .of(stored.map { Query.whole(max($0.peakRss, current?.rss ?? 0) * 1024) }),
-        ])
+            "cpu_cores": .of(cores, places: 2),
+            "cpu_cores_peak": .of(coresPeak, places: 2),
+            "cpu_cores_avg": .of(coresAverage, places: 2),
+            "core_hours": .of(coreHours, places: 4),
+            "memory_bytes": .of(memory),
+            "memory_bytes_peak": .of(memoryPeak),
+        ]
+        return .object(fields)
     }
 }
