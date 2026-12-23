@@ -651,19 +651,17 @@ one_line() {
   esac
 }
 
-# a string field of a JSON file, empty when it is missing (plutil prints its errors on stdout)
-# The top-level strings of a session record, from one plutil run.
+# a top-level string of a JSON file; empty when it is missing (plutil prints its errors on stdout)
+json_string() {   # <file> <key>
+  local out
+  out="$(/usr/bin/plutil -extract "$2" raw -expect string -o - - <"$1" 2>/dev/null)" && printf '%s' "$out"
+}
+# The strings of a session record that matter here.
 session_fields() {   # <file>: sets HL_F_ID, HL_F_SOURCE and HL_F_NAME
-  local line key="" value="" out
-  HL_F_ID=""; HL_F_SOURCE=""; HL_F_NAME=""
-  out="$(/usr/bin/plutil -p "$1" 2>/dev/null </dev/null)" || return 1
-  while IFS= read -r line; do
-    # a line that starts no key continues the value before it
-    if [[ "$line" != '  "'*'" => '* && "$line" != "}" ]]; then value+=$'\n'"$line"; continue; fi
-    value="${value#\"}"; value="${value%\"}"
-    case "$key" in sessionId) HL_F_ID="$value" ;; nameSource) HL_F_SOURCE="$value" ;; name) HL_F_NAME="$value" ;; esac
-    key="${line#  \"}"; key="${key%%\" => *}"; value="${line#*\" => }"
-  done <<<"$out"
+  HL_F_ID="$(json_string "$1" sessionId)"
+  HL_F_SOURCE="$(json_string "$1" nameSource)"
+  HL_F_NAME="$(json_string "$1" name)"
+  [[ -n "$HL_F_ID" ]]
 }
 read_session() {
   local id="${CLAUDE_CODE_SESSION_ID:-}" dir file="" hits name

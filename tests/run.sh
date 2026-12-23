@@ -523,7 +523,7 @@ check "without a session id the record is empty (not started by Claude Code)" '[
 export CLAUDE_CODE_SESSION_ID="$sid" CLAUDE_PID=4242
 sfile 4242 "$sid" "Payment flow"
 out="$(held)"
-check "the session file of CLAUDE_PID names the job" '[[ "$out" == "$sid"$'"'"'\n'"'"'"Payment flow" ]]' "$out"
+check "the session file of CLAUDE_PID names the job" '[[ "$out" == "$sid"$'"'"'\n'"'"'"Payment flow" ]]' "$out; plutil: $(/usr/bin/plutil -extract name raw -expect string -o - - <"$sdir/4242.json" 2>&1; echo "rc=$?")"
 check "the start line carries the session, name percent-encoded" '[[ "$(last_start)" == *" session=$sid session_name=Payment%20flow cwd="* ]]' "$(last_start)"
 
 sfile 4242 other-session "Somebody else"
