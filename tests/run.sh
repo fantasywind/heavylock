@@ -169,7 +169,6 @@ wait "$a"
 echo "status json, usage, events"
 fresh json
 export HEAVY_TEST_BUSY=0 HEAVY_MAX=8
-JSONV() { /usr/bin/perl -MJSON::PP -e 'local $/; decode_json(scalar <STDIN>)' 2>/dev/null; }
 "$HEAVY" sleep 6 & a=$!
 sleep 1.5
 out="$("$HEAVY" status --json)"
