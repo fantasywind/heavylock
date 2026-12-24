@@ -184,7 +184,7 @@ exclude pnpm[[:space:]]+test:smoke
 
 - `heavy usage --json [--pid <pid>]`: `cpu` and `rss` of each running job (or one pid).
 - `heavy events --json [--limit <n>]`: the last n log entries (default 100) as a JSON array.
-- `heavy stats --json --range now|1h|24h|7d`, `heavy history --json [options]`, `heavy show --json <key>`: what ran, for whom, how long it waited and what it used. They need `heavyd` 0.4.0 or later and answer errors as JSON too; examples of every answer are in `app/Tests/Fixtures/cli/`. To run a program that is itself called `stats`, `history` or `show`, use `heavy -- stats`.
+- `heavy stats --json --range now|1h|24h|7d|30d`, `heavy history --json [options]`, `heavy show --json <key>`: what ran, for whom, how long it waited and what it used. They need `heavyd` 0.4.0 or later and answer errors as JSON too; examples of every answer are in `app/Tests/Fixtures/cli/`. To run a program that is itself called `stats`, `history` or `show`, use `heavy -- stats`. `30d` comes in one-hour buckets; besides load, memory and queue the series include `swap_used` and `disk_free` (bytes) and `thermal_max` (0–3), and while `heavyd` samples, `machine.cores_busy` lists each core's busy share and performance level.
 - `heavy config --json`, `heavy config set <KEY> <value>`: read or write the settings above.
 - `heavy bump <pid>`: move a queued job to the head of the queue. `heavy cancel <pid>`: drop a queued job and stop its waiting `heavy`.
 
@@ -201,11 +201,11 @@ Other commands: `heavy status [--json]`, `heavy classify "<cmd>"`, `heavy versio
   It turns orange when a job has waited over a minute and red after ten.
 - **Panel**: a status line saying why something waits (when memory is the reason it also names the largest process, e.g. `Memory pressure · fseventsd 11.6 GB`), 30-minute machine charts, last-hour statistics, every running and queued job, and 24-hour usage per project. Usage shows core-hours, runs, average wait, and *missed* (heavy commands an agent ran outside the gate, from the L2/L4 hooks). Hover a project for a 24-hour timeline of its jobs (queue time, failures) over faint bars of the project's average cores per 15 minutes, and its most frequent commands. Nothing moves on its own while the panel is open. Rows keep their place and only the numbers update.
 - **Detail**: hover a job to see its CPU and memory over its whole run.
-- **Cost**: it samples once a second through system APIs (no `ps` spawning). That uses about 1.5 % of one core, 0.1 % of a 16-core machine. History is kept in SQLite: per-job and machine samples 7 days, jobs and events 90 days.
+- **Cost**: it samples once a second through system APIs (no `ps` spawning). That uses about 1.5 % of one core, 0.1 % of a 16-core machine. History is kept in SQLite: per-job and machine samples 7 days, hourly machine totals, jobs and events 90 days.
 
 ## Privacy
 
-Everything stays on your Mac. The log and history contain working directories and command lines and, for jobs started from Claude Code, the session's id and name. Job records and events are kept 90 days, samples 7 days; the state directory is mode 700 (a wider one of yours is narrowed), and the log and database are readable by your user only. There is no telemetry and nothing is uploaded.
+Everything stays on your Mac. The log and history contain working directories and command lines and, for jobs started from Claude Code, the session's id and name. Job records, events and hourly machine totals are kept 90 days, samples 7 days; the state directory is mode 700 (a wider one of yours is narrowed), and the log and database are readable by your user only. There is no telemetry and nothing is uploaded.
 
 Likely secrets are replaced by `•••` before a command is stored, and again when it is shown. The command that runs is never changed. What is recognised:
 

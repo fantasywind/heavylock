@@ -28,6 +28,7 @@ final class ContractTests: XCTestCase {
             ("stats-1h", ["stats", "--json", "--range", "1h"]),
             ("stats-24h", ["stats", "--json", "--range", "24h"]),
             ("stats-7d", ["stats", "--json", "--range", "7d"]),
+            ("stats-30d", ["stats", "--json", "--range", "30d"]),
             ("history", ["history", "--json", "--limit", "12"]),
             ("show-" + running, ["show", "--json", running]),
             ("show-" + ended, ["show", "--json", ended]),
@@ -162,7 +163,7 @@ final class QueryTests: XCTestCase {
         XCTAssertEqual(history("--search", "--token •••")["matched"] as? Int, 1)
         XCTAssertEqual(history("--search", "API_KEY=•••")["matched"] as? Int, 2)
         XCTAssertEqual(history("--search", "deploy")["matched"] as? Int, 1)
-        for range in ["1h", "24h", "7d", "now"] {
+        for range in ["1h", "24h", "7d", "30d", "now"] {
             let out = s.run("stats", "--json", "--range", range).output
             for hidden in ["secretzz", "projsecret", "dirsecret", "pa55"] { XCTAssertFalse(out.contains(hidden), "\(range) \(hidden)") }
         }
@@ -197,7 +198,7 @@ final class QueryTests: XCTestCase {
     }
 
     func testSeries() throws {
-        for (range, bucket, count) in [("1h", 15, 240), ("24h", 300, 288), ("7d", 1800, 336)] {
+        for (range, bucket, count) in [("1h", 15, 240), ("24h", 300, 288), ("7d", 1800, 336), ("30d", 3600, 720)] {
             let answer = stats(range)
             let spec = try XCTUnwrap(answer["range"] as? Object)
             XCTAssertEqual(spec["bucket_seconds"] as? Int, bucket)
@@ -206,7 +207,8 @@ final class QueryTests: XCTestCase {
             XCTAssertEqual((spec["to"] as! Int) - (spec["from"] as! Int), bucket * count)
             XCTAssertGreaterThan(spec["to"] as! Int, now)
             let series = try XCTUnwrap(answer["series"] as? [String: [Any]])
-            XCTAssertEqual(series.count, 8)
+            XCTAssertEqual(series.count, 11)
+            XCTAssertEqual(answer["from"] as? Int, spec["from"] as? Int)
             XCTAssertTrue(series.values.allSatisfy { $0.count == count })
             let lanes = objects(answer["lanes"])
             XCTAssertTrue(lanes.allSatisfy { ($0["active"] as? [Int])?.count == count })
@@ -256,6 +258,27 @@ final class QueryTests: XCTestCase {
         XCTAssertEqual(objects(full["queued"]).count, 50)
         XCTAssertEqual((full["top"] as? Object).flatMap { $0["sessions"] as? [Any] }?.count, 8)
         XCTAssertEqual((full["top"] as? Object).flatMap { $0["projects"] as? [Any] }?.count, 8)
+    }
+
+    func testNewSeriesAndCores() throws {
+        let day = stats("24h")
+        let series = try XCTUnwrap(day["series"] as? [String: [Any]])
+        XCTAssertEqual(series["swap_used"]?.compactMap { $0 as? Int }.max(), 3_435_973_837)
+        XCTAssertEqual(series["disk_free"]?.compactMap { $0 as? Int }.min(), 307_000_000_000)
+        XCTAssertEqual(series["thermal_max"]?.compactMap { $0 as? Int }.max(), 0)
+        let cores = objects((day["machine"] as? Object)?["cores_busy"])
+        XCTAssertEqual(cores.count, 18)
+        XCTAssertEqual(cores[0]["group"] as? String, "Performance")
+        XCTAssertEqual(cores[17]["group"] as? String, "Super")
+        XCTAssertEqual(cores[1]["busy"] as? Double, 0.2)
+    }
+
+    func testCoreGroups() {
+        let levels = [(name: "Super", cores: 2), (name: "Performance", cores: 4)]
+        XCTAssertEqual(SystemRead.coreGroups(levels: levels, clusters: ["M", "M", "M", "M", "P", "P"]),
+                       ["Performance", "Performance", "Performance", "Performance", "Super", "Super"])
+        XCTAssertEqual(SystemRead.coreGroups(levels: levels, clusters: ["M", "P"]), [], "counts do not add up")
+        XCTAssertEqual(SystemRead.coreGroups(levels: [], clusters: []), [])
     }
 
     func testCurve() throws {
@@ -407,6 +430,7 @@ final class QueryPerformanceTests: XCTestCase {
         let cases: [([String], Double)] = [
             (["stats", "--json", "--range", "now"], 320), (["stats", "--json", "--range", "1h"], 1000),
             (["stats", "--json", "--range", "24h"], 1000), (["stats", "--json", "--range", "7d"], 1000),
+            (["stats", "--json", "--range", "30d"], 1000),
             (["history", "--json", "--limit", "200"], 600), (["history", "--json", "--search", "shard 599"], 600),
             (["show", "--json", "0-\(Int(now))"], 400),
         ]

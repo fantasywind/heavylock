@@ -4,6 +4,7 @@
 //   samples      per-job 5 s average CPU and max memory, kept 7 days
 //   machine      machine CPU / free memory / running / queued every 5 s, kept 7 days
 //   machine_ext  memory pressure, swap, free disk space and thermal state of the same instants, kept 7 days
+//   machine_hour the machine values of each hour (see HourlyRollup.swift), kept 90 days
 //   events       start / end / hook events imported incrementally from heavy.log, kept 90 days
 // Cleanup runs hourly, incremental vacuum daily.
 // SPDX-License-Identifier: MIT
@@ -145,6 +146,8 @@ public final class Sampler {
     private var prevWall: Double = 0
     private var prevHost: [UInt64] = []
     private var busyEMA: Double?
+    /// busy share (0…1) of each core over the last second
+    private var coresBusy: [Double]?
     private var cwdCache: [Int32: String] = [:]
     private var argsCache: [Int32: String] = [:]
 
@@ -158,6 +161,7 @@ public final class Sampler {
     private var lastPersist: Double = 0
     private var schemaReady = false
     private var schemaRetryAt: Double = 0
+    private var lastRollup: Double = 0
     private let disk = DiskSpace()
     // derived from the database, refreshed every 5 s
     private var cachedStats = Stats(starts: 0, fails: 0, wait_median: nil, wait_max: nil)
@@ -219,12 +223,15 @@ public final class Sampler {
         guard prevHost.count == ticks.count else { return nil }
         let states = Int(CPU_STATE_MAX)
         var busy = 0.0
+        var cores = [Double](repeating: 0, count: Int(count))
         for c in 0..<Int(count) {
             let base = c * states
             let d: [UInt64] = (0..<states).map { (i: Int) -> UInt64 in ticks[base + i] &- prevHost[base + i] }
             let total: UInt64 = d.reduce(0, +)
-            if total > 0 { busy += Double(total - d[Int(CPU_STATE_IDLE)]) / Double(total) }
+            if total > 0 { cores[c] = Double(total - d[Int(CPU_STATE_IDLE)]) / Double(total) }
+            busy += cores[c]
         }
+        coresBusy = cores
         return busy
     }
 
@@ -290,7 +297,7 @@ public final class Sampler {
 
     /// Forget the previous sample, for when sampling resumes after another process took over.
     public func resetBaseline() {
-        prevCpu = [:]; prevWall = 0; prevHost = []; busyEMA = nil
+        prevCpu = [:]; prevWall = 0; prevHost = []; busyEMA = nil; coresBusy = nil
         acc = [:]; machineAcc = (0, 0); pressureMax = 0
     }
 
@@ -322,6 +329,7 @@ public final class Sampler {
         writerFd = nil
         schemaReady = false   // whoever writes next may be an older version: derive its jobs on return
         schemaRetryAt = 0
+        lastRollup = 0
     }
 
     // MARK: One sample
@@ -428,6 +436,11 @@ public final class Sampler {
             schemaReady = JobStore.upgrade(db, live: jobs, project: projectOf)
             if !schemaReady { schemaRetryAt = now + 60 }
             restrictPermissions()
+        }
+        // before cleanup prunes the raw rows, and in a statement of its own
+        if schemaReady && abs(now - lastRollup) >= HourlyRollup.interval {
+            lastRollup = now
+            HourlyRollup.run(db, now: now)
         }
         db.exec("BEGIN")
         let live = Set(wip.map(\.key))
@@ -664,6 +677,6 @@ public final class Sampler {
                         machine: downsample(joined(machineHistory, machineRing)), stats: cachedStats, wip: tasks,
                         queue: queue.map { Waiting(pid: $0.pid, project: projectOf($0.cwd), cmd: $0.cmd, cwd: $0.cwd, since: $0.since) },
                         usage: cachedUsage, pressure: pressure, swapUsed: swap?.used, swapTotal: swap?.total,
-                        diskFree: disk.free(state, now: now), thermal: SystemRead.thermal())
+                        diskFree: disk.free(state, now: now), thermal: SystemRead.thermal(), coresBusy: coresBusy)
     }
 }

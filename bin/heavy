@@ -6,7 +6,7 @@
 #   heavy status [--json]     show running and queued jobs (json adds cwd, cpu, rss per running job)
 #   heavy usage --json [--pid <pid>]   cpu and rss of each running job's process tree
 #   heavy events --json [--limit <n>]  the last n log entries (default 100) as a JSON array
-#   heavy stats --json --range now|1h|24h|7d   machine, running and queued jobs, load and who used it
+#   heavy stats --json --range now|1h|24h|7d|30d   machine, running and queued jobs, load and who used it
 #   heavy history --json [options]   past jobs, newest first (see README)
 #   heavy show --json <key>   one job with its CPU and memory curve
 #   heavy config [--json]     show the effective configuration

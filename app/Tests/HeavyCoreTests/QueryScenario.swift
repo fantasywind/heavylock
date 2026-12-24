@@ -32,7 +32,8 @@ final class QueryScenario {
 
     func context(at now: Double) -> QueryContext {
         QueryContext(config: HeavyConfig(values: values, ncpu: 18), now: now, version: "0.4.0", memoryTotal: 68_719_476_736,
-                     isAlive: { self.alive.contains($0) })
+                     isAlive: { self.alive.contains($0) },
+                     coreGroups: Array(repeating: "Performance", count: 12) + Array(repeating: "Super", count: 6))
     }
 
     func run(_ arguments: String...) -> (output: String, status: Int32) { Query.run(arguments, context) }
@@ -95,7 +96,8 @@ final class QueryScenario {
                                 title: "Queued", detail: "", memHog: nil, warn: false, oldest_wait: 700, warm_cores: 0, warm_secs: 10,
                                 warm_per_job: 2, machine: [], stats: Stats(starts: 0, fails: 0, wait_median: nil, wait_max: nil),
                                 wip: wip, queue: queue, usage: [], pressure: 1, swapUsed: 3_435_973_837, swapTotal: 4_294_967_296,
-                                diskFree: 307_000_000_000, thermal: 0)
+                                diskFree: 307_000_000_000, thermal: 0,
+                                coresBusy: (0..<18).map { Double($0 % 6) / 5 })
         try DaemonLink.publish(state: dir, snapshot: snapshot, pid: getpid(), version: "0.4.0")
     }
 

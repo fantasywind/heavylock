@@ -77,18 +77,20 @@ public struct Snapshot: Codable {
     public let swap_total: Int?
     public let disk_free: Int?
     public let thermal: Int?
+    public let cores_busy: [Double]?
 
     public init(now: Double, ncpu: Int, busy: Double, free: Double, limit: Int, cap: Int, min_free: Int,
                 level: String, title: String, detail: String, memHog: String?, warn: Bool, oldest_wait: Double,
                 warm_cores: Double, warm_secs: Double, warm_per_job: Double, machine: [[Double]], stats: Stats,
                 wip: [Task], queue: [Waiting], usage: [Usage], pressure: Int? = nil, swapUsed: Int? = nil, swapTotal: Int? = nil,
-                diskFree: Int? = nil, thermal: Int? = nil) {
+                diskFree: Int? = nil, thermal: Int? = nil, coresBusy: [Double]? = nil) {
         self.now = now; self.ncpu = ncpu; self.busy = busy; self.free = free; self.limit = limit; self.cap = cap
         self.min_free = min_free; self.level = level; self.title = title; self.detail = detail; self.memHog = memHog
         self.warn = warn; self.oldest_wait = oldest_wait; self.warm_cores = warm_cores; self.warm_secs = warm_secs
         self.warm_per_job = warm_per_job; self.machine = machine; self.stats = stats; self.wip = wip
         self.queue = queue; self.usage = usage
         self.pressure = pressure; self.swap_used = swapUsed; self.swap_total = swapTotal; self.disk_free = diskFree; self.thermal = thermal
+        cores_busy = coresBusy
     }
 
     public var machineRows: [Machine] { machine.map { Machine(ts: $0[0], busy: $0[1], free: $0[2], queue: $0[3]) } }

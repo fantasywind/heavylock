@@ -184,7 +184,7 @@ exclude pnpm[[:space:]]+test:smoke
 
 - `heavy usage --json [--pid <pid>]`：每個執行中工作（或指定 pid）的 `cpu` 與 `rss`。
 - `heavy events --json [--limit <n>]`：最後 n 筆紀錄（預設 100），輸出成 JSON 陣列。
-- `heavy stats --json --range now|1h|24h|7d`、`heavy history --json [options]`、`heavy show --json <key>`：跑了什麼、為誰跑、等了多久、用了多少資源。需要 `heavyd` 0.4.0 以上，錯誤也以 JSON 回應；每種回應的範例在 `app/Tests/Fixtures/cli/`。要執行本身就叫 `stats`、`history`、`show` 的程式，請寫 `heavy -- stats`。
+- `heavy stats --json --range now|1h|24h|7d|30d`、`heavy history --json [options]`、`heavy show --json <key>`：跑了什麼、為誰跑、等了多久、用了多少資源。需要 `heavyd` 0.4.0 以上，錯誤也以 JSON 回應；每種回應的範例在 `app/Tests/Fixtures/cli/`。要執行本身就叫 `stats`、`history`、`show` 的程式，請寫 `heavy -- stats`。`30d` 以每小時一格回應；除負載、記憶體與排隊外，序列另含 `swap_used`、`disk_free`（位元組）與 `thermal_max`（0–3）；`heavyd` 取樣期間，`machine.cores_busy` 列出各核心的忙碌比例與效能分級。
 - `heavy config --json`、`heavy config set <KEY> <value>`：讀寫上面的設定。
 - `heavy bump <pid>`：把排隊中的工作移到佇列最前面。`heavy cancel <pid>`：移除排隊中的工作並結束等待它的 `heavy`。
 

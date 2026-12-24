@@ -4,7 +4,7 @@ import Darwin
 import Foundation
 
 struct StatsQuery {
-    static let ranges: [String: (bucket: Int, count: Int)] = ["1h": (15, 240), "24h": (300, 288), "7d": (1800, 336)]
+    static let ranges: [String: (bucket: Int, count: Int)] = ["1h": (15, 240), "24h": (300, 288), "7d": (1800, 336), "30d": (3600, 720)]
     static let maxJobs = 50
     static let maxLanes = 6
     static let maxTop = 8
@@ -13,7 +13,7 @@ struct StatsQuery {
     init(_ context: QueryContext) { self.context = context }
 
     func run(_ range: String) throws -> JSON {
-        guard range == "now" || Self.ranges[range] != nil else { throw QueryError.usage("--range takes now, 1h, 24h or 7d") }
+        guard range == "now" || Self.ranges[range] != nil else { throw QueryError.usage("--range takes now, 1h, 24h, 7d or 30d") }
         let state = context.state
         let config = context.config
         let snapshot = Query.snapshot(context)
@@ -56,6 +56,7 @@ struct StatsQuery {
             "swap_total_bytes": .of(swapTotal),
             "disk_free_bytes": .of(diskFree),
             "thermal": .of(thermal.flatMap { SystemRead.thermalNames.indices.contains($0) ? SystemRead.thermalNames[$0] : nil }),
+            "cores_busy": coresBusy(snapshot?.cores_busy),
         ])
 
         var out: [String: JSON] = [
@@ -78,6 +79,15 @@ struct StatsQuery {
             out.merge(try history(db, range, bucket: spec.bucket, count: spec.count, live: Set(holders.map(\.key)))) { a, _ in a }
         }
         return .object(out)
+    }
+
+    /// One entry per logical core with the name of its performance level; only heavyd's snapshot has them.
+    private func coresBusy(_ cores: [Double]?) -> JSON {
+        guard let cores, !cores.isEmpty else { return .null }
+        let groups = context.coreGroups.count == cores.count ? context.coreGroups : []
+        return .array(cores.enumerated().map { i, busy in
+            .object(["group": .of(groups.isEmpty ? nil : groups[i]), "busy": .of(busy, places: 2)])
+        })
     }
 
     /// The gate's rule (gate_state in bin/heavy): why the head of the queue waits.
@@ -134,40 +144,21 @@ struct StatsQuery {
         let window: [Any?] = [from, bucket, from, to]
 
         var series: [String: [JSON]] = [:]
-        for key in ["cpu_avg", "cpu_max", "cpu_jobs", "memory_free_avg", "memory_free_min", "pressure_max", "running_max", "queued_max"] {
+        for key in ["cpu_avg", "cpu_max", "cpu_jobs", "memory_free_avg", "memory_free_min", "pressure_max", "running_max", "queued_max",
+                    "swap_used", "disk_free", "thermal_max"] {
             series[key] = Array(repeating: .null, count: count)
         }
-        var sampledBuckets = Set<Int>()
-        for r in try db.rows("SELECT \(slot), AVG(busy), MAX(busy), AVG(free), MIN(free), MAX(holders), MAX(queue) FROM machine WHERE ts >= ? AND ts < ? GROUP BY 1", window) {
-            guard let i = (r[0] as? Double).map({ Int($0) }), (0..<count).contains(i) else { continue }
-            sampledBuckets.insert(i)
-            series["cpu_avg"]?[i] = .of(r[1] as? Double, places: 2)
-            series["cpu_max"]?[i] = .of(r[2] as? Double, places: 2)
-            series["memory_free_avg"]?[i] = .of(r[3] as? Double, places: 0)
-            series["memory_free_min"]?[i] = .of(r[4] as? Double, places: 0)
-            series["running_max"]?[i] = .of(r[5] as? Double, places: 0)
-            series["queued_max"]?[i] = .of(r[6] as? Double, places: 0)
-        }
-        for r in try db.rows("SELECT \(slot), MAX(pressure) FROM machine_ext WHERE ts >= ? AND ts < ? GROUP BY 1", window) {
-            guard let i = (r[0] as? Double).map({ Int($0) }), (0..<count).contains(i) else { continue }
-            series["pressure_max"]?[i] = .of(r[1] as? Double, places: 0)
-        }
-        var jobCpu: [Int: Double] = [:]
-        for r in try db.rows("SELECT \(slot), SUM(cpu) FROM samples WHERE ts >= ? AND ts < ? GROUP BY 1", window) {
-            guard let i = (r[0] as? Double).map({ Int($0) }) else { continue }
-            jobCpu[i] = r[1] as? Double
-        }
-        let oldestSample = try db.rows("SELECT MIN(ts) FROM samples").first?.first as? Double
-        for i in sampledBuckets {
-            let start = from + Double(i) * b
-            if let oldestSample, start + b <= oldestSample { continue }
-            let seconds = max(5, min(b, context.now - start))
-            series["cpu_jobs"]?[i] = .of((jobCpu[i] ?? 0) / 100 * 5 / seconds, places: 2)
+        // the raw tables are pruned after 7 days: 30 days come from the hourly ones
+        if name == "30d" {
+            try hourlySeries(db, &series, from: from, to: to, count: count)
+        } else {
+            try rawSeries(db, &series, from: from, to: to, bucket: bucket, count: count)
         }
 
-        // CPU seconds per job: from the samples inside the range, or for 7 days (samples are pruned) from its total
+        // CPU seconds per job: from the samples inside the range, or for 7 and 30 days (samples are pruned) from its total
         var used: [String: Double] = [:]
-        if name != "7d" {
+        let long = name == "7d" || name == "30d"
+        if !long {
             for r in try db.rows("SELECT key, SUM(cpu) FROM samples WHERE ts >= ? GROUP BY key", [from]) {
                 if let key = r[0] as? String { used[key] = (r[1] as? Double ?? 0) / 100 * 5 }
             }
@@ -184,7 +175,7 @@ struct StatsQuery {
             // a clock set back can leave a running job, or its last sample, before its start
             let end = max(row.ended ?? (live.contains(row.key) ? context.now : row.lastSample ?? row.started), row.started)
             guard end >= from else { continue }
-            let seconds = name == "7d" ? row.sumCpu / 100 * 5 : used[row.key] ?? 0
+            let seconds = long ? row.sumCpu / 100 * 5 : used[row.key] ?? 0
             let project = Redactor.redact(ProjectLabel.split(row.project).project).text
             let session = row.session ?? ""
             let key = session.isEmpty ? GroupKey(kind: "project", id: project) : GroupKey(kind: "session", id: session)
@@ -221,6 +212,7 @@ struct StatsQuery {
 
         let sessions = ranked(groups.filter { $0.key.kind == "session" }.map { ($0.key.id, $0.value) }) { $0 }
         return [
+            "from": JSON.of(from), "to": JSON.of(to), "bucket_seconds": JSON.int(bucket),
             "range": .object(["name": .string(name), "from": .of(from), "to": .of(to), "bucket_seconds": .int(bucket), "count": .int(count)]),
             "series": .object(series.mapValues(JSON.array)),
             "lanes": .array(shown.map { key, g in
@@ -244,5 +236,69 @@ struct StatsQuery {
                 "unrecorded": .object(total(unrecorded)),
             ]),
         ]
+    }
+
+    private func rawSeries(_ db: ReadDB, _ series: inout [String: [JSON]], from: Double, to: Double, bucket: Int, count: Int) throws {
+        let b = Double(bucket)
+        let slot = "CAST((ts - ?) / ? AS INTEGER)"
+        let window: [Any?] = [from, bucket, from, to]
+        var sampledBuckets = Set<Int>()
+        for r in try db.rows("SELECT \(slot), AVG(busy), MAX(busy), AVG(free), MIN(free), MAX(holders), MAX(queue) FROM machine WHERE ts >= ? AND ts < ? GROUP BY 1", window) {
+            guard let i = (r[0] as? Double).map({ Int($0) }), (0..<count).contains(i) else { continue }
+            sampledBuckets.insert(i)
+            series["cpu_avg"]?[i] = .of(r[1] as? Double, places: 2)
+            series["cpu_max"]?[i] = .of(r[2] as? Double, places: 2)
+            series["memory_free_avg"]?[i] = .of(r[3] as? Double, places: 0)
+            series["memory_free_min"]?[i] = .of(r[4] as? Double, places: 0)
+            series["running_max"]?[i] = .of(r[5] as? Double, places: 0)
+            series["queued_max"]?[i] = .of(r[6] as? Double, places: 0)
+        }
+        for r in try db.rows("SELECT \(slot), MAX(pressure), MAX(swap_used), MIN(disk_free), MAX(thermal) FROM machine_ext WHERE ts >= ? AND ts < ? GROUP BY 1", window) {
+            guard let i = (r[0] as? Double).map({ Int($0) }), (0..<count).contains(i) else { continue }
+            series["pressure_max"]?[i] = .of(r[1] as? Double, places: 0)
+            series["swap_used"]?[i] = .of(r[2] as? Double, places: 0)
+            series["disk_free"]?[i] = .of(r[3] as? Double, places: 0)
+            series["thermal_max"]?[i] = .of(r[4] as? Double, places: 0)
+        }
+        var jobCpu: [Int: Double] = [:]
+        for r in try db.rows("SELECT \(slot), SUM(cpu) FROM samples WHERE ts >= ? AND ts < ? GROUP BY 1", window) {
+            guard let i = (r[0] as? Double).map({ Int($0) }) else { continue }
+            jobCpu[i] = r[1] as? Double
+        }
+        let oldestSample = try db.rows("SELECT MIN(ts) FROM samples").first?.first as? Double
+        for i in sampledBuckets {
+            let start = from + Double(i) * b
+            if let oldestSample, start + b <= oldestSample { continue }
+            let seconds = max(5, min(b, context.now - start))
+            series["cpu_jobs"]?[i] = .of((jobCpu[i] ?? 0) / 100 * 5 / seconds, places: 2)
+        }
+    }
+
+    /// One bucket per hour from `machine_hour`, the hours it does not have yet (or no table at all, before the sampler
+    /// has made it) from the raw tables.
+    private func hourlySeries(_ db: ReadDB, _ series: inout [String: [JSON]], from: Double, to: Double, count: Int) throws {
+        var hours: [Int: [Any?]] = [:]
+        func take(_ rows: [[Any?]]) {
+            for r in rows {
+                guard let ts = r[0] as? Double else { continue }
+                let i = Query.whole((ts - from) / 3600)
+                guard (0..<count).contains(i), (r[1] as? Double ?? 0) >= (hours[i]?[1] as? Double ?? 0) else { continue }
+                hours[i] = r
+            }
+        }
+        var since = from
+        if try !db.rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'machine_hour'").isEmpty {
+            take(try db.rows("SELECT \(HourlyRollup.columns) FROM machine_hour WHERE ts >= ? AND ts < ?", [from, to]))
+            // the last stored hour may have grown since
+            if let last = hours.keys.max() { since = from + Double(last) * 3600 }
+        }
+        take(try db.rows(HourlyRollup.fromRaw, [since, to]))
+        let named = [("cpu_avg", 2, 2), ("cpu_max", 3, 2), ("memory_free_avg", 4, 0), ("memory_free_min", 5, 0), ("running_max", 6, 0),
+                     ("queued_max", 7, 0), ("pressure_max", 8, 0), ("swap_used", 9, 0), ("disk_free", 10, 0), ("thermal_max", 11, 0)]
+        for (i, r) in hours {
+            for (name, column, places) in named { series[name]?[i] = .of(r[column] as? Double, places: places) }
+            let seconds = max(5, min(3600, context.now - (from + Double(i) * 3600)))
+            series["cpu_jobs"]?[i] = .of((r[12] as? Double).map { $0 / 100 * 5 / seconds }, places: 2)
+        }
     }
 }

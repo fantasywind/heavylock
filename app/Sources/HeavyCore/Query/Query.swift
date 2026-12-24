@@ -46,15 +46,17 @@ public struct QueryContext {
     public var memoryTotal: Int
     public var isAlive: (Int) -> Bool
     public var project: (String) -> String
+    public var coreGroups: [String]
     var state: String { config.state }
     var databasePath: String { state + "/stats.db" }
 
     public init(config: HeavyConfig = .load(), now: Double = Date().timeIntervalSince1970, version: String,
                 memoryTotal: Int = Int(ProcessInfo.processInfo.physicalMemory),
                 isAlive: @escaping (Int) -> Bool = { DaemonLink.processAlive(Int32(truncatingIfNeeded: $0)) },
-                project: @escaping (String) -> String = ProjectLabel.resolve) {
+                project: @escaping (String) -> String = ProjectLabel.resolve, coreGroups: [String] = SystemRead.coreGroups) {
         self.config = config; self.now = now; self.version = version; self.memoryTotal = memoryTotal
         self.isAlive = isAlive
+        self.coreGroups = coreGroups
         var cache: [String: String] = [:]
         self.project = { cwd in
             if let name = cache[cwd] { return name }
@@ -84,7 +86,7 @@ public enum Query {
     }
 
     private static func answer(_ arguments: [String], _ context: QueryContext) throws -> JSON {
-        let usage = QueryError.usage("usage: heavy stats --json --range now|1h|24h|7d | history --json [options] | show --json <key>")
+        let usage = QueryError.usage("usage: heavy stats --json --range now|1h|24h|7d|30d | history --json [options] | show --json <key>")
         guard let command = arguments.first else { throw usage }
         var options: [String: String] = [:]
         var words: [String] = []
