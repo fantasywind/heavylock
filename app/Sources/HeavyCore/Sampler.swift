@@ -192,22 +192,46 @@ public final class Sampler {
 
     // MARK: System reads
 
-    /// All processes of the current user (others' are not readable; machine CPU comes from host ticks instead)
-    private func processes() -> [Int32: ProcRow] {
-        let n = proc_listallpids(nil, 0)
-        guard n > 0 else { return [:] }
-        var pids = [Int32](repeating: 0, count: Int(n) + 64)
-        let got = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+    /// The given processes and everything below `trees`, as far as they are the current user's (others are not readable;
+    /// machine CPU comes from host ticks instead). Only the gate's jobs are looked at, not every process of the machine.
+    static func processes(trees: [Int32], alone: [Int32], nsPerTick: Double) -> [Int32: ProcRow] {
         var out: [Int32: ProcRow] = [:]
         let size = Int32(MemoryLayout<proc_taskallinfo>.size)
         var info = proc_taskallinfo()
-        for pid in pids.prefix(Int(max(got, 0))) where pid > 0 {
-            guard proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size else { continue }
+        func read(_ pid: Int32) -> Bool {
+            guard pid > 0, proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size else { return false }
             out[pid] = ProcRow(ppid: Int32(info.pbsd.pbi_ppid), start: info.pbsd.pbi_start_tvsec,
                                cpuNs: Double(info.ptinfo.pti_total_user + info.ptinfo.pti_total_system) * nsPerTick,
                                rss: Double(info.ptinfo.pti_resident_size) / 1024)
+            return true
         }
+        var stack = trees, walked = Set<Int32>()
+        let children = stack.isEmpty ? [:] : childrenByParent()
+        while let pid = stack.popLast() {
+            // an unreadable process ends its branch
+            guard walked.insert(pid).inserted, read(pid) else { continue }
+            stack += children[pid] ?? []
+        }
+        for pid in alone where out[pid] == nil { _ = read(pid) }
         return out
+    }
+
+    /// Parent and child of every process from one call: asking the kernel for the children of one process at a time
+    /// costs a scan of the whole process table each time.
+    private static func childrenByParent() -> [Int32: [Int32]] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0 else { return [:] }
+        // room for the processes started between the two calls
+        var table = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 64)
+        size = table.count * stride
+        guard sysctl(&mib, 3, &table, &size, nil, 0) == 0 else { return [:] }
+        var children: [Int32: [Int32]] = [:]
+        for entry in table.prefix(size / stride) where entry.kp_proc.p_pid > 0 {
+            children[entry.kp_eproc.e_ppid, default: []].append(entry.kp_proc.p_pid)
+        }
+        return children
     }
 
     /// Busy cores across the machine (sum of non-idle tick ratios per core)
@@ -337,7 +361,19 @@ public final class Sampler {
     public func tick() -> Snapshot {
         let now = Date().timeIntervalSince1970
         reloadConfig()
-        let procs = processes()
+        let fm = FileManager.default
+        let holders: [(dir: String, pid: Int32)] = ((try? fm.contentsOfDirectory(atPath: holdDir)) ?? []).sorted().compactMap { name in
+            let dir = holdDir + "/" + name
+            guard let pidText = try? String(contentsOfFile: dir + "/pid", encoding: .utf8),
+                  let pid = Int32(pidText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+            return (dir, pid)
+        }
+        let tickets: [(ts: Double, pid: Int32)] = ((try? fm.contentsOfDirectory(atPath: queueDir)) ?? []).sorted().compactMap { name in
+            let p = name.split(separator: "-")
+            guard p.count == 2, let ts = Double(p[0]), let pid = Int32(p[1]) else { return nil }
+            return (ts, pid)
+        }
+        let procs = Self.processes(trees: holders.map(\.pid), alone: tickets.map(\.pid), nsPerTick: nsPerTick)
         let dt = prevWall > 0 ? now - prevWall : 0
         var cpuPct: [Int32: Double] = [:]
         for (pid, p) in procs {
@@ -367,11 +403,8 @@ public final class Sampler {
             return (cpu, rss)
         }
 
-        let fm = FileManager.default
-        let wip: [Entry] = ((try? fm.contentsOfDirectory(atPath: holdDir)) ?? []).sorted().compactMap { name in
-            let dir = holdDir + "/" + name
-            guard let pidText = try? String(contentsOfFile: dir + "/pid", encoding: .utf8),
-                  let pid = Int32(pidText.trimmingCharacters(in: .whitespacesAndNewlines)), procs[pid] != nil else { return nil }
+        let wip: [Entry] = holders.compactMap { dir, pid in
+            guard procs[pid] != nil else { return nil }
             let line = (try? String(contentsOfFile: dir + "/cmd", encoding: .utf8)) ?? ""
             let parts = line.components(separatedBy: " :: ")
             let since = ((try? fm.attributesOfItem(atPath: dir)[.modificationDate]) as? Date)?.timeIntervalSince1970 ?? now
@@ -382,9 +415,8 @@ public final class Sampler {
                          cpu: cpu, rss: rss)
         }.sorted { $0.since < $1.since }
 
-        let queue: [Entry] = ((try? fm.contentsOfDirectory(atPath: queueDir)) ?? []).sorted().compactMap { name in
-            let p = name.split(separator: "-")
-            guard p.count == 2, let ts = Double(p[0]), let pid = Int32(p[1]), procs[pid] != nil else { return nil }
+        let queue: [Entry] = tickets.compactMap { ts, pid in
+            guard procs[pid] != nil else { return nil }
             let cmd = queuedCommand(pid)
             return Entry(pid: Int(pid), since: ts, cwd: cwd(pid), cmd: cmd.replacingOccurrences(of: "\n", with: " "), cpu: 0, rss: 0)
         }
