@@ -109,6 +109,14 @@ public func downsample(_ points: [[Double]], _ n: Int = 300) -> [[Double]] {
     return buckets.keys.sorted().map { buckets[$0]! }
 }
 
+/// Size, inode and modification time of a file with one `lstat`. `FileManager.attributesOfItem` costs far more and, for a
+/// path, may first ask the system about its volume.
+func fileInfo(_ path: String) -> (size: Int, inode: UInt64, mtime: Double)? {
+    var info = stat()
+    guard lstat(path, &info) == 0 else { return nil }
+    return (Int(info.st_size), UInt64(info.st_ino), Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
+}
+
 // MARK: - Sampling
 
 struct ProcRow { let ppid: Int32; let start: UInt64; let cpuNs: Double; let rss: Double }
@@ -304,7 +312,7 @@ public final class Sampler {
 
     /// Reload the config file when it changes.
     public func reloadConfig() {
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: HeavyConfig.path)[.modificationDate] as? Date)??.timeIntervalSince1970 ?? 0
+        let mtime = fileInfo(HeavyConfig.path)?.mtime ?? 0
         if mtime != cfgMtime { cfgMtime = mtime; cfg = HeavyConfig.load() }
     }
 
@@ -407,7 +415,7 @@ public final class Sampler {
             guard procs[pid] != nil else { return nil }
             let line = (try? String(contentsOfFile: dir + "/cmd", encoding: .utf8)) ?? ""
             let parts = line.components(separatedBy: " :: ")
-            let since = ((try? fm.attributesOfItem(atPath: dir)[.modificationDate]) as? Date)?.timeIntervalSince1970 ?? now
+            let since = fileInfo(dir)?.mtime ?? now
             let (cpu, rss) = subtree(pid)
             return Entry(pid: Int(pid), since: since, cwd: parts.first ?? "",
                          // older versions of heavy wrote it as typed
@@ -521,9 +529,7 @@ public final class Sampler {
     private func importLog(_ db: DB, live: [(pid: Int, since: Double)]) {
         let path = logPath
         func identity(_ file: String) -> (size: Int, inode: String)? {
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: file),
-                  let size = (attrs[.size] as? NSNumber)?.intValue, let inode = (attrs[.systemFileNumber] as? NSNumber)?.stringValue else { return nil }
-            return (size, inode)
+            fileInfo(file).map { ($0.size, String($0.inode)) }
         }
         guard let current = identity(path) else { return }
         var offset = Int(db.meta("log_offset") ?? "0") ?? 0
