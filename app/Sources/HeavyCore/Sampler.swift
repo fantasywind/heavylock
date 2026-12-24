@@ -608,22 +608,27 @@ public final class Sampler {
         cachedStats = Stats(starts: waits.count, fails: fails, wait_median: median(waits), wait_max: waits.max())
 
         var usage: [String: Usage] = [:]
-        func merged(_ name: String, core: Double = 0, rss: Double = 0, run: Int = 0, wait: Double = 0, missed: Int = 0) {
+        func merged(_ name: String, core: Double = 0, rss: Double = 0, run: Int = 0, wait: Double = 0, waitMax: Double = 0, missed: Int = 0) {
             let u = usage[name]
             usage[name] = Usage(project: name, core_hours: (u?.core_hours ?? 0) + core, peak_rss: max(u?.peak_rss ?? 0, rss),
-                                runs: (u?.runs ?? 0) + run, wait_total: (u?.wait_total ?? 0) + wait, wait_max: max(u?.wait_max ?? 0, wait),
+                                runs: (u?.runs ?? 0) + run, wait_total: (u?.wait_total ?? 0) + wait, wait_max: max(u?.wait_max ?? 0, waitMax),
                                 missed: (u?.missed ?? 0) + missed)
         }
         let day = now - 86400
-        for r in db.rows("SELECT t.project, SUM(s.cpu) / 100.0 * 5, MAX(s.rss) FROM samples s JOIN tasks t ON t.key = s.key WHERE s.ts >= ? GROUP BY t.project", [day]) {
+        // these run every 5 s over a day of history: the database adds up per job and per folder, not this process per row
+        for r in db.rows("""
+        SELECT t.project, SUM(s.cpu) / 100.0 * 5, MAX(s.rss)
+        FROM (SELECT key, SUM(cpu) AS cpu, MAX(rss) AS rss FROM samples WHERE ts >= ? GROUP BY key) s
+        JOIN tasks t ON t.key = s.key GROUP BY t.project
+        """, [day]) {
             merged(baseProject(r[0] as? String ?? ""), core: (r[1] as? Double ?? 0) / 3600, rss: r[2] as? Double ?? 0)
         }
-        for r in db.rows("SELECT cwd, wait FROM events WHERE kind='start' AND ts >= ?", [day]) {
-            merged(baseProject(projectOf(r[0] as? String ?? "")), run: 1, wait: r[1] as? Double ?? 0)
+        for r in db.rows("SELECT cwd, COUNT(*), TOTAL(wait), COALESCE(MAX(wait), 0) FROM events WHERE kind='start' AND ts >= ? GROUP BY cwd", [day]) {
+            merged(baseProject(projectOf(r[0] as? String ?? "")), run: Int(r[1] as? Double ?? 0), wait: r[2] as? Double ?? 0, waitMax: r[3] as? Double ?? 0)
         }
         // heavy commands an agent ran outside the gate (nudged or refused by the Claude Code hooks)
-        for r in db.rows("SELECT cwd FROM events WHERE kind IN ('hook:nudge', 'hook:deny') AND ts >= ?", [day]) {
-            merged(baseProject(projectOf(r[0] as? String ?? "")), missed: 1)
+        for r in db.rows("SELECT cwd, COUNT(*) FROM events WHERE kind IN ('hook:nudge', 'hook:deny') AND ts >= ? GROUP BY cwd", [day]) {
+            merged(baseProject(projectOf(r[0] as? String ?? "")), missed: Int(r[1] as? Double ?? 0))
         }
         cachedUsage = Array(usage.values.sorted { ($0.core_hours, $0.runs) > ($1.core_hours, $1.runs) }.prefix(6))
 
