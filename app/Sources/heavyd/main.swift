@@ -21,6 +21,10 @@ if args.count > 1 && args[1] == "query" {
 }
 if args.contains("--version") { print("heavyd \(heavydVersion)"); exit(0) }
 
+// A client that hung up before it was accepted leaves a socket on which SO_NOSIGPIPE cannot be set, and answering it
+// would end the process. A handler, not SIG_IGN: child processes start with the default again.
+signal(SIGPIPE) { _ in }
+
 let sampler = Sampler()
 let state = sampler.state
 
