@@ -6,7 +6,7 @@ import Foundation
 struct HistorySummary {
     static let ranges: [String: (unit: Calendar.Component, count: Int)] = ["24h": (.hour, 24), "7d": (.day, 7), "30d": (.day, 30)]
     static let maxProjects = 50
-    static let outcomes = ["ok", "failed", "interrupted", "unknown", "running"]
+    static let outcomes = ["ok", "failed", "interrupted", "stopped", "unknown", "running"]
 
     let context: QueryContext
     init(_ context: QueryContext) { self.context = context }
@@ -75,13 +75,14 @@ struct HistorySummary {
         let db = try ReadDB(context.databasePath)
         let rows = try db.rows(Self.sql(filter.clauses + ["started >= ?", "started < ?"]), filter.args + [from, to])
 
-        let live = Set(filter.live)
+        let live = Set(filter.live), stopped = context.stoppedKeys
         var counts = Dictionary(uniqueKeysWithValues: Self.outcomes.map { ($0, Array(repeating: 0, count: starts.count)) })
         var waits: [Double] = []
         var cpuSum = 0.0
         for row in rows {
             guard let key = row[0] as? String, let started = row[1] as? Double else { continue }
-            let outcome = live.contains(key) ? "running" : Self.outcome(row[2] as? Double)
+            // as in the list: a running job has no result yet, and one `heavy stop` ended says so whatever its exit code
+            let outcome = live.contains(key) ? "running" : stopped.contains(key) ? "stopped" : Self.outcome(row[2] as? Double)
             counts[outcome]?[Self.bucket(started, starts: starts)] += 1
             if let queued = row[3] as? Double { waits.append(max(started - queued, 0).rounded()) }
             if (row[5] as? Double ?? 0) > 0 { cpuSum += row[4] as? Double ?? 0 }

@@ -70,14 +70,19 @@ struct HistoryQuery {
             case "unrecorded": add("session_id IS NULL")
             case .some(let id): add("session_id = ?", [id])
             }
+            let stopped = context.stoppedKeys.sorted()
+            let isStopped = stopped.isEmpty ? "0" : "key IN (\(stopped.map { _ in "?" }.joined(separator: ",")))"
+            // the exit code counts only for a job that has ended and was not stopped by `heavy stop`
+            let ended = "NOT (\(isLive)) AND NOT (\(isStopped))", endedKeys = live + stopped
             switch options["--result"] {
             case nil: break
             case "running": add(isLive, live)
-            case "ok": add("rc = 0 AND NOT (\(isLive))", live)
-            case "interrupted": add("rc IN (130, 143) AND NOT (\(isLive))", live)
-            case "failed": add("rc NOT IN (0, 130, 143) AND NOT (\(isLive))", live)
-            case "unknown": add("rc IS NULL AND NOT (\(isLive))", live)
-            default: throw QueryError.usage("--result takes ok, failed, interrupted, unknown or running")
+            case "stopped": add("\(isStopped) AND NOT (\(isLive))", stopped + live)
+            case "ok": add("rc = 0 AND \(ended)", endedKeys)
+            case "interrupted": add("rc IN (130, 143) AND \(ended)", endedKeys)
+            case "failed": add("rc NOT IN (0, 130, 143) AND \(ended)", endedKeys)
+            case "unknown": add("rc IS NULL AND \(ended)", endedKeys)
+            default: throw QueryError.usage("--result takes ok, failed, interrupted, stopped, unknown or running")
             }
             if let minimum = try number("--min-run"), minimum > 0 {
                 add("COALESCE(run, COALESCE(ended, CASE WHEN \(isLive) THEN ? ELSE COALESCE(last_ts, started) END) - started) >= ?",

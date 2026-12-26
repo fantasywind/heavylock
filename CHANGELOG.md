@@ -4,6 +4,8 @@
 
 ### Added
 
+- `heavy stop <key> [--force]`, `heavy snooze <key> [--for 1h]` and `heavy daemon restart`, each with `--json` and stable error codes (see README). Stopped jobs show as `stopped` in `history` and `show`; `status --json` adds `snoozedUntil`.
+- `heavy stats --bucket <seconds>`: narrower buckets for one range (`5` for `1h`, `60` for `24h`, `600` for `7d`). Without it the answer is unchanged.
 - `heavy history --json --summary --range 24h|7d|30d`: jobs per hour or day by outcome, median wait, core hours and projects, without listing the jobs.
 - `heavy history` filters `--min-wait`, `--started-from` and `--started-to`.
 

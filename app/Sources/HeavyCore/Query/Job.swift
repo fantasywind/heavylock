@@ -31,6 +31,8 @@ struct Job {
         let result: String?
         if queued || running {
             result = nil
+        } else if context.stoppedKeys.contains(key) {
+            result = "stopped"
         } else {
             switch exitCode {
             case nil: result = "unknown"

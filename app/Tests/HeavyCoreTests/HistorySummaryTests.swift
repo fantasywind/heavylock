@@ -61,6 +61,19 @@ final class HistorySummaryTests: XCTestCase {
         }
     }
 
+    func testAStoppedJobIsCountedAsStoppedAndNothingElse() throws {
+        let before = try XCTUnwrap(try summary("30d")["totals"] as? [String: Int])
+        let keys = try list(["--result", "interrupted"]).compactMap { $0["key"] as? String }
+        try FileManager.default.createDirectory(atPath: s.dir + "/stopped", withIntermediateDirectories: true)
+        for key in keys { try "".write(toFile: s.dir + "/stopped/" + key, atomically: true, encoding: .utf8) }
+        let after = try XCTUnwrap(try summary("30d")["totals"] as? [String: Int])
+        XCTAssertFalse(keys.isEmpty)
+        XCTAssertEqual(before["stopped"], 0)
+        XCTAssertEqual(after["interrupted"], 0)
+        XCTAssertEqual(after["stopped"], before["interrupted"])
+        XCTAssertEqual(after["stopped"], try matched(["--result", "stopped"]))
+    }
+
     func testEveryBucketHoldsTheJobsThatStartedInIt() throws {
         let answer = try summary("24h")
         let starts = try XCTUnwrap(answer["bucket_starts"] as? [Int])

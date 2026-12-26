@@ -51,6 +51,8 @@ public struct QueryContext {
     var calendar = Calendar.current
     var state: String { config.state }
     var databasePath: String { state + "/stats.db" }
+    /// jobs `heavy stop` was used on, one marker file per job key
+    var stoppedKeys: Set<String> { Set((try? FileManager.default.contentsOfDirectory(atPath: state + "/stopped")) ?? []) }
 
     public init(config: HeavyConfig = .load(), now: Double = Date().timeIntervalSince1970, version: String,
                 memoryTotal: Int = Int(ProcessInfo.processInfo.physicalMemory),
@@ -96,7 +98,7 @@ public enum Query {
         var summary = false
         var rest = arguments.dropFirst()
         let allowed: [String: Set<String>] = [
-            "stats": ["--range"],
+            "stats": ["--range", "--bucket"],
             "history": ["--limit", "--cursor", "--from", "--to", "--search", "--project", "--session", "--result", "--min-run",
                         "--min-wait", "--started-from", "--started-to", "--range"],
             "show": [],
@@ -118,7 +120,12 @@ public enum Query {
         switch command {
         case "stats":
             guard words.isEmpty, let range = options["--range"] else { throw usage }
-            return try StatsQuery(context).run(range)
+            var bucket: Int?
+            if let value = options["--bucket"] {
+                guard let seconds = StatsQuery.fineBuckets[range], value == String(seconds) else { throw usage }
+                bucket = seconds
+            }
+            return try StatsQuery(context).run(range, bucket: bucket)
         case "history":
             guard words.isEmpty else { throw usage }
             if summary { return try HistorySummary(context).run(options) }

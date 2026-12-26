@@ -120,6 +120,18 @@ final class QueryTests: XCTestCase {
         XCTAssertEqual(renamed["session_current_name"] as? String, "Payment flow refactor")
     }
 
+    func testStoppedJobsAreNeitherFailedNorInterrupted() throws {
+        let now = Int(QueryScenario.now)
+        let stopped = ["5003-\(now - 40000)", "5004-\(now - 30000)"]
+        try FileManager.default.createDirectory(atPath: s.dir + "/stopped", withIntermediateDirectories: true)
+        for key in stopped { try "".write(toFile: s.dir + "/stopped/" + key, atomically: true, encoding: .utf8) }
+        let jobs = objects(history("--result", "stopped")["jobs"])
+        XCTAssertEqual(jobs.map { $0["result"] as? String }, ["stopped", "stopped"])
+        XCTAssertEqual(keys(history("--result", "stopped")), stopped.reversed())
+        XCTAssertEqual(history("--result", "interrupted")["matched"] as? Int, 0)
+        XCTAssertEqual(history("--result", "failed")["matched"] as? Int, 0)
+    }
+
     func testFilters() {
         XCTAssertEqual(history()["matched"] as? Int, 27)
         XCTAssertEqual(keys(history("--result", "running")).map { String($0.prefix(4)) }, ["4101", "4102"])
@@ -233,6 +245,28 @@ final class QueryTests: XCTestCase {
         XCTAssertEqual(shifted[99] as? NSNumber, series["cpu_avg"]![100] as? NSNumber)
     }
 
+    func testNarrowerBuckets() throws {
+        for (range, bucket, count) in [("1h", 5, 720), ("24h", 60, 1440), ("7d", 600, 1008)] {
+            let coarse = stats(range)
+            let answer = s.answer(["stats", "--json", "--range", range, "--bucket", String(bucket)])
+            let spec = try XCTUnwrap(answer["range"] as? Object)
+            XCTAssertEqual(spec["bucket_seconds"] as? Int, bucket)
+            XCTAssertEqual(answer["bucket_seconds"] as? Int, bucket)
+            XCTAssertEqual(spec["count"] as? Int, count)
+            XCTAssertEqual((spec["to"] as! Int) - (spec["from"] as! Int), bucket * count)
+            XCTAssertGreaterThan(spec["to"] as! Int, now)
+            let series = try XCTUnwrap(answer["series"] as? [String: [Any]])
+            XCTAssertEqual(series.count, 11)
+            XCTAssertTrue(series.values.allSatisfy { $0.count == count })
+            let lanes = objects(answer["lanes"])
+            XCTAssertFalse(lanes.isEmpty)
+            XCTAssertTrue(lanes.allSatisfy { ($0["active"] as? [Int])?.count == count })
+            XCTAssertEqual(((answer["lanes_other"] as? Object)?["active"] as? [Int])?.count, count)
+            // the ranking does not depend on the bucket
+            XCTAssertEqual(answer["top"] as? NSDictionary, coarse["top"] as? NSDictionary)
+        }
+    }
+
     func testBeforeTheOldestSampleJobCpuIsUnknown() {
         s.db.run("DELETE FROM samples WHERE ts < ?", [QueryScenario.now - 3 * 86400])
         let series = stats("7d")["series"] as! [String: [Any]]
@@ -338,7 +372,11 @@ final class QueryTests: XCTestCase {
         for arguments in [["nonsense"], [], ["stats", "--json"], ["stats", "--range", "1h"], ["stats", "--json", "--range", "2h"],
                           ["history", "--json", "--limit", "0"], ["history", "--json", "--limit", "201"], ["history", "--json", "--bogus", "1"],
                           ["history", "--json", "--cursor", "x"], ["history", "--json", "--result", "good"], ["history", "--json", "--from", "soon"],
-                          ["show", "--json"], ["show", "--json", "a;b"]] {
+                          ["show", "--json"], ["show", "--json", "a;b"],
+                          ["stats", "--json", "--range", "24h", "--bucket", "5"], ["stats", "--json", "--range", "24h", "--bucket", "300"],
+                          ["stats", "--json", "--range", "1h", "--bucket", "60"], ["stats", "--json", "--range", "7d", "--bucket", "0600"],
+                          ["stats", "--json", "--range", "30d", "--bucket", "3600"], ["stats", "--json", "--range", "now", "--bucket", "5"],
+                          ["stats", "--json", "--range", "24h", "--bucket", "x"], ["stats", "--json", "--range", "24h", "--bucket"]] {
             XCTAssertEqual(code(Query.run(arguments, s.context)), "USAGE 2", "\(arguments)")
         }
         XCTAssertEqual(code(s.run("show", "--json", "queue-1-2")), "NOT_FOUND 3")
@@ -435,6 +473,8 @@ final class QueryPerformanceTests: XCTestCase {
             (["stats", "--json", "--range", "now"], 320), (["stats", "--json", "--range", "1h"], 1000),
             (["stats", "--json", "--range", "24h"], 1000), (["stats", "--json", "--range", "7d"], 1000),
             (["stats", "--json", "--range", "30d"], 1000),
+            (["stats", "--json", "--range", "1h", "--bucket", "5"], 1000), (["stats", "--json", "--range", "24h", "--bucket", "60"], 1000),
+            (["stats", "--json", "--range", "7d", "--bucket", "600"], 1000),
             (["history", "--json", "--limit", "200"], 600), (["history", "--json", "--search", "shard 599"], 600),
             (["show", "--json", "0-\(Int(now))"], 400),
         ]

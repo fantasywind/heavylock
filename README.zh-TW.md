@@ -184,13 +184,47 @@ exclude pnpm[[:space:]]+test:smoke
 
 - `heavy usage --json [--pid <pid>]`：每個執行中工作（或指定 pid）的 `cpu` 與 `rss`。
 - `heavy events --json [--limit <n>]`：最後 n 筆紀錄（預設 100），輸出成 JSON 陣列。
-- `heavy stats --json --range now|1h|24h|7d|30d`、`heavy history --json [options]`、`heavy show --json <key>`：跑了什麼、為誰跑、等了多久、用了多少資源。需要 `heavyd` 0.4.0 以上，錯誤也以 JSON 回應；每種回應的範例在 `app/Tests/Fixtures/cli/`。要執行本身就叫 `stats`、`history`、`show` 的程式，請寫 `heavy -- stats`。`30d` 以每小時一格回應；除負載、記憶體與排隊外，序列另含 `swap_used`、`disk_free`（位元組）與 `thermal_max`（0–3）；`heavyd` 取樣期間，`machine.cores_busy` 列出各核心的忙碌比例與效能分級。
-  - `history` 的篩選：`--from`／`--to`（與時段重疊的工作）、`--started-from`／`--started-to`（在時段內開始的工作，不含結束點）、`--search`、`--project`、`--session`、`--result ok|failed|interrupted|unknown|running`、`--min-run <秒>` 與 `--min-wait <秒>`。
+- `heavy stats --json --range now|1h|24h|7d|30d`、`heavy history --json [options]`、`heavy show --json <key>`：跑了什麼、為誰跑、等了多久、用了多少資源。需要 `heavyd` 0.4.0 以上，錯誤也以 JSON 回應；每種回應的範例在 `app/Tests/Fixtures/cli/`。`--bucket <秒>` 讓單一範圍的序列與 lanes 使用較窄的格寬：`1h` 為 `5`、`24h` 為 `60`、`7d` 為 `600`；其他值一律不接受，不帶此參數時回應與原本相同。取樣間隔約 5 秒，因此 5 秒格在取樣進行中也可能出現 `null`。要執行本身就叫 `stats`、`history`、`show` 的程式，請寫 `heavy -- stats`。`30d` 以每小時一格回應；除負載、記憶體與排隊外，序列另含 `swap_used`、`disk_free`（位元組）與 `thermal_max`（0–3）；`heavyd` 取樣期間，`machine.cores_busy` 列出各核心的忙碌比例與效能分級。
+  - `history` 的篩選：`--from`／`--to`（與時段重疊的工作）、`--started-from`／`--started-to`（在時段內開始的工作，不含結束點）、`--search`、`--project`、`--session`、`--result ok|failed|interrupted|stopped|unknown|running`、`--min-run <秒>` 與 `--min-wait <秒>`。
   - `heavy history --json --summary --range 24h|7d|30d` 只回統計、不列清單：`buckets` 依結果記每小時（`24h`）或每日的工作數，另有 `totals`、等待時間中位數、核心小時與該範圍內的專案。上面的篩選同樣適用；工作算在開始的那一格。
 - `heavy config --json`、`heavy config set <KEY> <value>`：讀寫上面的設定。
 - `heavy bump <pid>`：把排隊中的工作移到佇列最前面。`heavy cancel <pid>`：移除排隊中的工作並結束等待它的 `heavy`。
 
 其他指令：`heavy status [--json]`、`heavy classify "<指令>"`、`heavy version`。
+
+### 停止、暫停提醒與重啟
+
+`<key>` 是 `heavy status --json` 裡工作的 `key`（`<pid>-<啟動秒數>`，排隊中的是 `queue-<pid>-<秒數>`）。只能處理自己帳號的工作。
+
+- `heavy stop <key> [--force] [--json]`：對工作送 SIGTERM，最多等 10 秒。加 `--force` 才會對剩下的程序送 SIGKILL，否則一律不強制結束。送出訊號前會確認該 pid 仍是 `heavy` 程序、且不比工作晚啟動，pid 被重用時不會誤停。`heavy` 是程序群組的首領時（在 shell 直接輸入指令），整個群組都會收到訊號；否則只送給 `heavy` 與它底下的所有程序，呼叫它的腳本或代理不受影響。呼叫端拿到非零離開碼（143；若 `heavy` 本身也被強制結束則是 137），工作在 `heavy history`（`--result stopped`）與 `heavy show` 顯示為 `stopped`。排隊中的工作會直接取消，等同 `heavy cancel`。
+- `heavy snooze <key> [--for 1h] [--json]`：這個執行中的工作在期限內（`s`、`m`、`h`、`d`，預設 `1h`，最長 `30d`）或結束前不再發卡住通知；期滿仍卡住會再通知一次。`heavy status --json` 的每個執行中工作有 `snoozedUntil`（epoch 秒或 `null`）；`stuck` 與閘門的計算不變。
+- `heavy daemon restart [--json]`：重啟已安裝的 `heavyd`，不改寫 LaunchAgent，也不影響執行中的工作。
+
+加 `--json` 時，成功為下列之一：
+
+```json
+{"schema":1,"key":"4101-1797999000","result":"stopped","pid":4101,"queued":false,"forced":false}
+{"schema":1,"key":"4101-1797999000","result":"snoozed","pid":4101,"snoozedUntil":1798002600}
+{"schema":1,"result":"restarted","label":"io.github.fantasywind.heavylock.heavyd"}
+```
+
+失敗時帶 `result` 與固定的錯誤碼：
+
+```json
+{"schema":1,"key":"4101-1797999000","result":"still-running","pid":4101,"queued":false,"forced":false,"remaining":[4101,4102],"error":{"code":"STILL_RUNNING","message":"…"}}
+```
+
+| 錯誤碼 | `result` | 離開碼 | 意義 |
+|---|---|---|---|
+| `NOT_FOUND` | `not-found` | 1 | 沒有這個 key 的執行中或排隊中工作 |
+| `NOT_A_HEAVY_JOB` | `not-a-heavy-job` | 1 | 該 pid 不是（或已不是）這個 `heavy` 工作；沒有送出任何訊號 |
+| `STILL_RUNNING` | `still-running` | 1 | `remaining` 列出的程序沒有結束 |
+| `NOT_RUNNING` | `not-running` | 1 | 對排隊中的工作做 `snooze` |
+| `USAGE` | `usage` | 2 | `stop` 或 `snooze` 的參數錯誤 |
+| `TEST_GUARD` | `refused`／`failed` | 2 | 設了 `HEAVY_TEST` 卻會用到真實的狀態目錄或 `launchctl` |
+| `DAEMON_NOT_INSTALLED` | `failed` | 1 | 未安裝 LaunchAgent 就做 `daemon restart` |
+| `DAEMON_RESTART_FAILED` | `failed` | 1 | `launchctl bootstrap` 持續失敗 |
+| `LAUNCHCTL_UNAVAILABLE` | `failed` | 2 | `HEAVY_LAUNCHCTL` 不是可執行檔 |
 
 ## 選單列 App
 

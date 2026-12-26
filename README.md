@@ -184,13 +184,47 @@ exclude pnpm[[:space:]]+test:smoke
 
 - `heavy usage --json [--pid <pid>]`: `cpu` and `rss` of each running job (or one pid).
 - `heavy events --json [--limit <n>]`: the last n log entries (default 100) as a JSON array.
-- `heavy stats --json --range now|1h|24h|7d|30d`, `heavy history --json [options]`, `heavy show --json <key>`: what ran, for whom, how long it waited and what it used. They need `heavyd` 0.4.0 or later and answer errors as JSON too; examples of every answer are in `app/Tests/Fixtures/cli/`. To run a program that is itself called `stats`, `history` or `show`, use `heavy -- stats`. `30d` comes in one-hour buckets; besides load, memory and queue the series include `swap_used` and `disk_free` (bytes) and `thermal_max` (0–3), and while `heavyd` samples, `machine.cores_busy` lists each core's busy share and performance level.
-  - `history` filters: `--from`/`--to` (jobs that overlap the span), `--started-from`/`--started-to` (jobs that started in it, the end excluded), `--search`, `--project`, `--session`, `--result ok|failed|interrupted|unknown|running`, `--min-run <seconds>` and `--min-wait <seconds>`.
+- `heavy stats --json --range now|1h|24h|7d|30d`, `heavy history --json [options]`, `heavy show --json <key>`: what ran, for whom, how long it waited and what it used. They need `heavyd` 0.4.0 or later and answer errors as JSON too; examples of every answer are in `app/Tests/Fixtures/cli/`. `--bucket <seconds>` narrows the series and the lanes of one range: `5` for `1h`, `60` for `24h`, `600` for `7d`; no other value is accepted, and without it the answer is as before. Samples are about 5 seconds apart, so some 5-second buckets are `null` while the sampler runs. To run a program that is itself called `stats`, `history` or `show`, use `heavy -- stats`. `30d` comes in one-hour buckets; besides load, memory and queue the series include `swap_used` and `disk_free` (bytes) and `thermal_max` (0–3), and while `heavyd` samples, `machine.cores_busy` lists each core's busy share and performance level.
+  - `history` filters: `--from`/`--to` (jobs that overlap the span), `--started-from`/`--started-to` (jobs that started in it, the end excluded), `--search`, `--project`, `--session`, `--result ok|failed|interrupted|stopped|unknown|running`, `--min-run <seconds>` and `--min-wait <seconds>`.
   - `heavy history --json --summary --range 24h|7d|30d` counts instead of listing: jobs per hour (`24h`) or calendar day in `buckets` by outcome, their `totals`, the median wait, the core hours and the projects of the range. It takes the filters above, and counts a job in the bucket it started in.
 - `heavy config --json`, `heavy config set <KEY> <value>`: read or write the settings above.
 - `heavy bump <pid>`: move a queued job to the head of the queue. `heavy cancel <pid>`: drop a queued job and stop its waiting `heavy`.
 
 Other commands: `heavy status [--json]`, `heavy classify "<cmd>"`, `heavy version`.
+
+### Stopping, snoozing and restarting
+
+`<key>` is the `key` of a job in `heavy status --json` (`<pid>-<start epoch>`, or `queue-<pid>-<epoch>` for a queued one). Only your own account's jobs can be acted on.
+
+- `heavy stop <key> [--force] [--json]`: sends SIGTERM to the job and waits up to 10 s. `--force` then sends SIGKILL to what is left; without it nothing is ever killed. Before signalling, heavy checks that the pid is still a `heavy` process that is no younger than the job, so a reused pid is not touched. When `heavy` leads its process group (a command typed in a shell), the whole group is signalled; otherwise `heavy` and every process below it, so that the script or agent that called it survives. The caller gets a non-zero exit status (143, or 137 if `heavy` itself had to be killed), and the job shows as `stopped` in `heavy history` (`--result stopped`) and `heavy show`. A queued job is cancelled, as by `heavy cancel`.
+- `heavy snooze <key> [--for 1h] [--json]`: no stuck notification for this running job until the time is over (`s`, `m`, `h` or `d`, default `1h`, at most `30d`) or the job ends. A job still stuck then is reported again. `heavy status --json` has `snoozedUntil` (epoch seconds, or `null`) per running job; `stuck` and the gate's counting are unchanged.
+- `heavy daemon restart [--json]`: restarts the installed `heavyd` without rewriting its LaunchAgent. Jobs are not affected.
+
+With `--json`, success is one of
+
+```json
+{"schema":1,"key":"4101-1797999000","result":"stopped","pid":4101,"queued":false,"forced":false}
+{"schema":1,"key":"4101-1797999000","result":"snoozed","pid":4101,"snoozedUntil":1798002600}
+{"schema":1,"result":"restarted","label":"io.github.fantasywind.heavylock.heavyd"}
+```
+
+and a failure carries `result` and a stable error code:
+
+```json
+{"schema":1,"key":"4101-1797999000","result":"still-running","pid":4101,"queued":false,"forced":false,"remaining":[4101,4102],"error":{"code":"STILL_RUNNING","message":"…"}}
+```
+
+| Code | `result` | Exit | Meaning |
+|---|---|---|---|
+| `NOT_FOUND` | `not-found` | 1 | no running or queued job with this key |
+| `NOT_A_HEAVY_JOB` | `not-a-heavy-job` | 1 | the pid is not (or no longer) that `heavy` job; nothing was signalled |
+| `STILL_RUNNING` | `still-running` | 1 | processes listed in `remaining` did not end |
+| `NOT_RUNNING` | `not-running` | 1 | `snooze` of a queued job |
+| `USAGE` | `usage` | 2 | wrong arguments of `stop` or `snooze` |
+| `TEST_GUARD` | `refused` / `failed` | 2 | `HEAVY_TEST` is set and the real state directory or `launchctl` would be used |
+| `DAEMON_NOT_INSTALLED` | `failed` | 1 | `daemon restart` without an installed LaunchAgent |
+| `DAEMON_RESTART_FAILED` | `failed` | 1 | `launchctl bootstrap` kept failing |
+| `LAUNCHCTL_UNAVAILABLE` | `failed` | 2 | `HEAVY_LAUNCHCTL` is not an executable |
 
 ## The menu bar app
 
