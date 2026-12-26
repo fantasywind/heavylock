@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.6.0 — 2026-12-27
+## 0.6.1 — 2026-12-27
+
+Includes everything of 0.6.0, which was not released.
 
 ### Added
 

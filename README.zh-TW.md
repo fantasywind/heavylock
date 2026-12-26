@@ -196,7 +196,7 @@ exclude pnpm[[:space:]]+test:smoke
 
 `<key>` 是 `heavy status --json` 裡工作的 `key`（`<pid>-<啟動秒數>`，排隊中的是 `queue-<pid>-<秒數>`）。只能處理自己帳號的工作。
 
-- `heavy stop <key> [--force] [--json]`：對工作送 SIGTERM，最多等 10 秒。加 `--force` 才會對剩下的程序送 SIGKILL，否則一律不強制結束。送出訊號前會確認該 pid 仍是 `heavy` 程序、且不比工作晚啟動，pid 被重用時不會誤停。`heavy` 是程序群組的首領時（在 shell 直接輸入指令），整個群組都會收到訊號；否則只送給 `heavy` 與它底下的所有程序，呼叫它的腳本或代理不受影響。呼叫端拿到非零離開碼（143；若 `heavy` 本身也被強制結束則是 137），工作在 `heavy history`（`--result stopped`）與 `heavy show` 顯示為 `stopped`。排隊中的工作會直接取消，等同 `heavy cancel`。
+- `heavy stop <key> [--force] [--json]`：對工作送 SIGTERM，最多等 10 秒。加 `--force` 才會對剩下的程序送 SIGKILL，否則一律不強制結束。被停止的工作只要還有任何程序活著，它的 `heavy` 就留著，工作繼續佔名額，`--force` 仍找得到。送出訊號前會確認該 pid 仍是 `heavy` 程序、且不比工作晚啟動，pid 被重用時不會誤停。`heavy` 是程序群組的首領時（在 shell 直接輸入指令），整個群組都會收到訊號；否則只送給 `heavy` 與它底下的所有程序，呼叫它的腳本或代理不受影響。呼叫端拿到非零離開碼（143；若 `heavy` 本身也被強制結束則是 137），工作在 `heavy history`（`--result stopped`）與 `heavy show` 顯示為 `stopped`。排隊中的工作會直接取消，等同 `heavy cancel`。
 - `heavy snooze <key> [--for 1h] [--json]`：這個執行中的工作在期限內（`s`、`m`、`h`、`d`，預設 `1h`，最長 `30d`）或結束前不再發卡住通知；期滿仍卡住會再通知一次。`heavy status --json` 的每個執行中工作有 `snoozedUntil`（epoch 秒或 `null`）；`stuck` 與閘門的計算不變。
 - `heavy daemon restart [--json]`：重啟已安裝的 `heavyd`，不改寫 LaunchAgent，也不影響執行中的工作。
 
