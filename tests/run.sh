@@ -406,6 +406,121 @@ out="$("$HEAVY" config)"
 check "config set accepts 0 (off) for STUCK_SECS" '[[ "$out" == *"STUCK_SECS     0"* ]]' "$out"
 check "config set rejects a non-number for STUCK_SECS" '! "$HEAVY" config set STUCK_SECS soon 2>/dev/null'
 
+echo "stop and snooze"
+fresh stop
+export HEAVY_STOP_WAIT=2
+jsonf() { printf '%s' "$1" | plutil -extract "$2" raw -o - - 2>/dev/null; }
+runkey() { "$HEAVY" status --json | plutil -extract "running.$1.key" raw -o - - 2>/dev/null; }
+# start <name> <command...>: a job in the background; sets job (heavy's pid) and key once the command runs
+start() {
+  local name="$1"; shift
+  rm -f "$TMP/$name.up"
+  "$HEAVY" bash -c ': >"$1"; shift; "$@"' _ "$TMP/$name.up" "$@" >"$TMP/$name.out" 2>&1 & job=$!
+  waitfor '[[ -f "$TMP/'"$name"'.up" ]]' 100
+  key="$job-$(stat -f %m "$HEAVY_HOME/holders/h-$job" 2>/dev/null)"
+}
+gone() { [[ -z "$(ps -o stat= -p "$1" 2>/dev/null | grep -v '^Z')" ]]; }
+
+start plain bash -c 'sleep 61 & echo $! >"'"$TMP"'/grand"; wait'
+waitfor '[[ -s "$TMP/grand" ]]' 50; grand="$(cat "$TMP/grand")"
+check "status gives the key stop takes, with no snooze" '[[ "$(runkey 0)" == "$key" && "$("$HEAVY" status --json)" == *"\"snoozedUntil\":null"* ]]'
+out="$(HEAVY_LOCK_HELD=1 "$HEAVY" stop "$key" --json)"; rc=$?
+wait "$job"; jrc=$?
+check "stop ends the job" '[[ $rc == 0 && "$(jsonf "$out" result)" == stopped && "$(jsonf "$out" forced)" == false && "$(jsonf "$out" queued)" == false ]]' "rc=$rc $out"
+check "what the job started is gone too" 'gone "$grand"'
+check "the caller of a stopped job gets a failure" '[[ $jrc == 143 ]]' "jrc=$jrc"
+check "the end is logged as stopped and a marker is kept for the history" 'grep -q "rc=143.* stopped=1 key=$key " "$HEAVY_HOME/heavy.log" && [[ -f "$HEAVY_HOME/stopped/$key" && -z "$(ls "$HEAVY_HOME/holders")" ]]' "$(cat "$HEAVY_HOME/heavy.log")"
+out="$("$HEAVY" stop "$key" --json)"; rc=$?
+check "a job that is gone is not found" '[[ $rc == 1 && "$(jsonf "$out" result)" == not-found && "$(jsonf "$out" error.code)" == NOT_FOUND ]]' "rc=$rc $out"
+
+# a job that answers TERM by exiting successfully must still fail its caller
+start polite bash -c 'trap "exit 0" TERM; while :; do sleep 0.2; done'
+"$HEAVY" stop "$key" >/dev/null; rc=$?
+wait "$job"; jrc=$?
+check "a job that exits 0 on TERM is still a stopped failure" '[[ $rc == 0 && $jrc == 143 ]] && grep -q "rc=143.* stopped=1 key=$key " "$HEAVY_HOME/heavy.log"' "rc=$rc jrc=$jrc"
+
+start stubborn bash -c 'trap "" TERM; echo $$ >"'"$TMP"'/stubborn.pid"; while :; do sleep 0.2; done'
+waitfor '[[ -s "$TMP/stubborn.pid" ]]' 50
+# shellcheck disable=SC2034  # read inside eval-ed check strings
+stubborn="$(cat "$TMP/stubborn.pid")"
+out="$("$HEAVY" stop "$key" --json)"; rc=$?
+check "without --force a job that ignores TERM stays" '[[ $rc == 1 && "$(jsonf "$out" result)" == still-running && "$(jsonf "$out" error.code)" == STILL_RUNNING && "$(jsonf "$out" forced)" == false ]] && ! gone "$stubborn" && ! gone "$job"' "rc=$rc $out"
+out="$("$HEAVY" stop "$key" --force --json)"; rc=$?
+wait "$job"; jrc=$?
+check "--force kills it after the wait" '[[ $rc == 0 && "$(jsonf "$out" result)" == stopped && "$(jsonf "$out" forced)" == true && $jrc != 0 ]] && gone "$stubborn"' "rc=$rc jrc=$jrc $out"
+check "a forced stop leaves one end line, marked stopped, and no holder" '[[ $(grep -c "end .*key=$key " "$HEAVY_HOME/heavy.log") == 1 && -z "$(ls "$HEAVY_HOME/holders")" ]] && grep -q "stopped=1 key=$key " "$HEAVY_HOME/heavy.log"' "$(cat "$HEAVY_HOME/heavy.log")"
+
+# heavy as the leader of its own process group (as from an interactive shell): the whole group goes, also orphans
+rm -f "$TMP/grand"
+set -m
+"$HEAVY" bash -c '( sleep 62 & echo $! >"$1" ); sleep 63' _ "$TMP/grand" >/dev/null 2>&1 & job=$!
+set +m
+waitfor '[[ -s "$TMP/grand" ]]' 100
+# shellcheck disable=SC2034  # read inside eval-ed check strings
+grand="$(cat "$TMP/grand")"
+key="$job-$(stat -f %m "$HEAVY_HOME/holders/h-$job")"
+"$HEAVY" stop "$key" >/dev/null; rc=$?
+wait "$job" 2>/dev/null
+check "a group leader is stopped with its whole group" '[[ $rc == 0 ]] && gone "$grand"' "rc=$rc"
+
+# a reused pid: the holder names a process that is not heavy, or one younger than the holder
+sleep 64 & decoy=$!
+mkdir -p "$HEAVY_HOME/holders/h-$decoy"; echo "$decoy" >"$HEAVY_HOME/holders/h-$decoy/pid"
+key="$decoy-$(stat -f %m "$HEAVY_HOME/holders/h-$decoy")"
+out="$("$HEAVY" stop "$key" --force --json)"; rc=$?
+check "stop signals nothing that is not a heavy job" '[[ $rc == 1 && "$(jsonf "$out" result)" == not-a-heavy-job && "$(jsonf "$out" error.code)" == NOT_A_HEAVY_JOB ]] && kill -0 "$decoy"' "rc=$rc $out"
+rm -rf "$HEAVY_HOME/holders/h-$decoy"
+start young sleep 65
+touch -t 202001010000 "$HEAVY_HOME/holders/h-$job"
+old="$job-$(stat -f %m "$HEAVY_HOME/holders/h-$job")"
+out="$("$HEAVY" stop "$old" --json)"; rc=$?
+check "stop refuses a pid younger than the job it is said to be" '[[ $rc == 1 && "$(jsonf "$out" result)" == not-a-heavy-job ]] && kill -0 "$job"' "rc=$rc $out"
+out="$("$HEAVY" stop "$key" --json)"; rc=$?
+check "stop refuses a key with another start time" '[[ $rc == 1 && "$(jsonf "$out" result)" == not-found ]] && kill -0 "$job"' "rc=$rc $out"
+"$HEAVY" stop "$old" >/dev/null 2>&1; kill -TERM "$job"; wait "$job" 2>/dev/null
+kill "$decoy" 2>/dev/null; wait "$decoy" 2>/dev/null
+
+out="$("$HEAVY" stop --json 2>&1)"; rc=$?
+check "stop without a key is a usage error" '[[ $rc == 2 && "$(jsonf "$out" error.code)" == USAGE ]]' "rc=$rc $out"
+out="$(env -u HEAVY_HOME "$HEAVY" stop 4242-1 --json)"; rc=$?
+check "under HEAVY_TEST the real state directory is refused" '[[ $rc == 2 && "$(jsonf "$out" error.code)" == TEST_GUARD ]]' "rc=$rc $out"
+
+export HEAVY_MAX=1
+start holder sleep 66; holder=$job; hkey=$key
+"$HEAVY" sleep 67 >/dev/null 2>&1 & waiter=$!
+waitfor '[[ -n "$(ls "$HEAVY_HOME/queue")" ]]' 50
+qkey="$("$HEAVY" status --json | plutil -extract queued.0.key raw -o - -)"
+out="$("$HEAVY" snooze "$qkey" --json)"; rc=$?
+check "a queued job cannot be snoozed" '[[ $rc == 1 && "$(jsonf "$out" error.code)" == NOT_RUNNING ]]' "rc=$rc $out"
+out="$("$HEAVY" stop "$qkey" --json)"; rc=$?
+wait "$waiter"; wrc=$?
+check "stop cancels a queued job and says so" '[[ $rc == 0 && "$(jsonf "$out" result)" == stopped && "$(jsonf "$out" queued)" == true && $wrc == 143 && -z "$(ls "$HEAVY_HOME/queue")" ]] && kill -0 "$holder"' "rc=$rc wrc=$wrc $out"
+
+# shellcheck disable=SC2034  # read inside eval-ed check strings
+now="$(date +%s)"
+out="$("$HEAVY" snooze "$hkey" --for 30m --json)"; rc=$?
+# shellcheck disable=SC2034  # read inside eval-ed check strings
+until_="$(jsonf "$out" snoozedUntil)"
+check "snooze answers with its deadline" '[[ $rc == 0 && "$(jsonf "$out" result)" == snoozed ]] && (( until_ >= now + 1800 && until_ <= now + 1810 ))' "rc=$rc $out"
+check "status shows the snooze" '[[ "$("$HEAVY" status --json)" == *"\"snoozedUntil\":$until_"* && "$("$HEAVY" status)" == *"snoozed: no stuck reminder"* ]]' "$("$HEAVY" status --json)"
+"$HEAVY" snooze "$hkey" >/dev/null
+check "snooze lasts an hour by default" '(( $(cat "$HEAVY_HOME/snooze/$hkey") >= now + 3600 ))'
+out="$("$HEAVY" snooze "$hkey" --for soon --json)"; rc=$?
+check "snooze rejects a bad duration" '[[ $rc == 2 && "$(jsonf "$out" error.code)" == USAGE ]] && ! "$HEAVY" snooze "$hkey" --for 0 2>/dev/null && ! "$HEAVY" snooze "$hkey" --for 2>/dev/null' "rc=$rc $out"
+"$HEAVY" stop "$hkey" >/dev/null; wait "$holder" 2>/dev/null
+check "the snooze goes with the job" '[[ -z "$(ls "$HEAVY_HOME/snooze")" ]]'
+unset HEAVY_MAX
+
+# past STUCK_SECS: silent while snoozed, reported once the snooze is over
+export HEAVY_STUCK_SECS=2 HEAVY_STUCK_POLL=1
+start quiet sleep 68
+"$HEAVY" snooze "$key" --for 8s >/dev/null
+sleep 5
+check "a snoozed job is not reported" '! grep -q "stuck pid=$job " "$HEAVY_HOME/heavy.log"' "$(cat "$HEAVY_HOME/heavy.log")"
+check "it is reported after the snooze" 'waitfor "grep -q \"stuck pid=$job \" \"$HEAVY_HOME/heavy.log\"" 100' "$(cat "$HEAVY_HOME/heavy.log")"
+"$HEAVY" stop "$key" >/dev/null; wait "$job" 2>/dev/null
+unset HEAVY_STUCK_SECS HEAVY_STUCK_POLL HEAVY_STOP_WAIT
+
 echo "config json and set"
 fresh cfgjson
 out="$("$HEAVY" config --json)"

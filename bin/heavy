@@ -13,6 +13,8 @@
 #   heavy config set <KEY> <value>   write a setting to the config file
 #   heavy bump <pid>          move a queued job to the head of the queue
 #   heavy cancel <pid>        remove a queued job and stop its waiting heavy process
+#   heavy stop <key> [--force] [--json]   stop a job: SIGTERM, wait 10 s; SIGKILL only with --force
+#   heavy snooze <key> [--for 1h] [--json]   no stuck reminder for this job until then (or until it ends)
 #   heavy hook pre|post       Claude Code hook entry point (reads hook JSON on stdin)
 #   heavy classify <command>  print heavy / light for a command line
 #   heavy mode [off|guide|nudge|wrap|enforce]   show or set the Claude Code integration level
@@ -47,7 +49,7 @@ if [[ "$SELF_NAME" != heavy* ]]; then
 elif [[ -n "${HEAVY_LOCK_HELD:-}" ]]; then
   # nested inside another heavy: run the command at once (subcommands still work as usual)
   case "${1:-}" in
-    ""|help|-h|--help|version|--version|status|usage|events|stats|history|show|config|bump|cancel|classify|hook|mode|shim|daemon) ;;
+    ""|help|-h|--help|version|--version|status|usage|events|stats|history|show|config|bump|cancel|stop|snooze|classify|hook|mode|shim|daemon) ;;
     --) shift; exec "$@" ;;
     *) exec "$@" ;;
   esac
@@ -85,6 +87,8 @@ PRIO="$STATE/prio"   # `heavy bump` markers: "<epoch>-<pid7>"; tickets are never
 LOG="$STATE/heavy.log"
 STUCK="$STATE/stuck"   # one marker directory per reported job: "<pid>-<start epoch>"
 AWAKE="$STATE/awake"   # awake-time bookkeeping per running job, see holder_awake
+STOPPED="$STATE/stopped"   # "<pid>-<start epoch>": the job was stopped with `heavy stop`; kept as long as the history
+SNOOZE="$STATE/snooze"   # "<pid>-<start epoch>" holds the epoch until which the job is not reported as stuck
 
 # gate settings need the core count; hooks skip this
 load_gate_config() {
@@ -219,12 +223,20 @@ notify_user() {
   osascript -e 'on run {t, m}' -e 'display notification m with title t' -e 'end run' "$title" "$msg" >/dev/null 2>&1 || true
 }
 
+# the epoch until which the job with this key is snoozed; prints nothing when it is not
+snoozed_until() {
+  local until=""
+  read -r until 2>/dev/null <"$SNOOZE/$1"
+  [[ "$until" =~ ^[0-9]+$ ]] && (( until > $(now_epoch) )) && echo "$until"
+}
+
 # Reports a stuck job exactly once: the marker directory is claimed atomically, so several gates polling at the
 # same time still send one notification. Only a live heavy process is reported (the pid may have been reused).
 # Never signals anything.
 stuck_report() {
   local d="$1" p="$2" awake="$3" since cmd cwd child="" kids
   since=$(stat -f %m "$d" 2>/dev/null || echo 0)
+  [[ -z "$(snoozed_until "$p-$since")" ]] || return 0   # not claimed: reported once the snooze is over
   (umask 077; mkdir -p "$STUCK")
   (umask 077; mkdir "$STUCK/$p-$since") 2>/dev/null || return 0
   is_heavy_process "$p" || return 0
@@ -246,7 +258,7 @@ stuck_scan() {
   local m mark
   (( STUCK_SECS > 0 )) || return 0
   count_holders >/dev/null
-  for m in "$STUCK"/* "$AWAKE"/*; do
+  for m in "$STUCK"/* "$AWAKE"/* "$SNOOZE"/*; do
     [[ -e "$m" ]] || continue
     mark="${m##*/}"; alive "${mark%%-*}" || rm -rf "$m"
   done
@@ -703,7 +715,7 @@ decode_field() {
 # ---------- status ----------
 
 status() {
-  local json=0 d p cmd since q first=1 queued=0
+  local json=0 d p cmd since q first=1 queued=0 snoozed
   [[ "${1:-}" == "--json" ]] && json=1
   local now; now=$(now_epoch)
   if (( json )); then printf '{"version":"%s","ncpu":%s,"max":%s,"stuck_secs":%s,"running":[' "$HEAVY_VERSION" "$NCPU" "$MAX" "$STUCK_SECS"; fi
@@ -711,6 +723,7 @@ status() {
     [[ -d "$d" ]] || continue
     p="$(cat "$d/pid" 2>/dev/null)"; alive "$p" || continue
     cmd="$(cat "$d/cmd" 2>/dev/null)"; since=$(stat -f %m "$d")
+    snoozed="$(snoozed_until "$p-$since")"
     local stuck=false
     if (( STUCK_SECS > 0 )); then holder_awake "$d" "$p" "$now"; (( H_AWAKE > STUCK_SECS )) && stuck=true; fi
     if (( json )); then
@@ -720,12 +733,13 @@ status() {
       local sid="" sname=""
       { IFS= read -r sid; IFS= read -r sname; } 2>/dev/null <"$d/session"
       (( first )) || printf ','; first=0
-      printf '{"pid":%s,"since":%s,"stuck":%s,"cwd":"%s","cpu":%s,"rss":%s,"cmd":"%s","key":"%s-%s","session_id":%s,"session_name":%s}' \
+      printf '{"pid":%s,"since":%s,"stuck":%s,"cwd":"%s","cpu":%s,"rss":%s,"cmd":"%s","key":"%s-%s","session_id":%s,"session_name":%s,"snoozedUntil":%s}' \
         "$p" "$since" "$stuck" "$(json_escape "$(redact_text "$cwd")")" "${cpu:-0}" "${rss:-0}" "$(json_escape "$(redact_text "$cmd")")" \
-        "$p" "$since" "$(json_or_null "$sid")" "$(json_or_null "$(redact_text "$sname")")"
+        "$p" "$since" "$(json_or_null "$sid")" "$(json_or_null "$(redact_text "$sname")")" "${snoozed:-null}"
     else
       printf 'running  %6ss  pid %-6s %s\n' "$(( now - since ))" "$p" "$(redact_text "$cmd")"
       [[ "$stuck" == true ]] && printf '         stuck: over %s, not counted towards MIN; stop it with: kill -TERM %s\n' "$(fmt_dur "$STUCK_SECS")" "$p"
+      [[ -n "$snoozed" ]] && printf '         snoozed: no stuck reminder for another %s\n' "$(fmt_dur $(( snoozed - now )))"
     fi
   done
   if (( json )); then printf '],"queued":['; first=1; fi
@@ -920,6 +934,218 @@ cancel_cmd() {
   echo "cancelled queued pid $pid"
 }
 
+# ---------- stop and snooze ----------
+
+# start times are read in UTC and in one language, so that they can be compared and parsed
+ps_snapshot() { LC_ALL=C TZ=UTC0 ps -A -o pid=,ppid=,pgid=,uid=,stat=,lstart= 2>/dev/null; }
+
+# under HEAVY_TEST no job of the user's own state directory can be acted on
+test_guard() {
+  [[ -n "${HEAVY_TEST:-}" && "$(real_path "$STATE")" == "$(real_path "$HOME/.local/state/heavylock")" ]]
+}
+
+# Finds the job a key names. Sets J_PID, J_SINCE and J_KIND: running | queued | not-found | not-a-heavy-job; for a
+# running job also J_LEAD (its pid when heavy leads its own process group, else 0) and J_MEMBERS (see job_members).
+# Running means: the holder of that pid has this start, and the pid is a live heavy process of this user that is not
+# younger than the holder, so a reused pid is never taken for the job.
+find_job() {
+  local key="$1" d t row pgid uid stat start born
+  J_KIND=not-found; J_LEAD=0; J_MEMBERS=""
+  [[ "$key" =~ ^(queue-)?([0-9]{1,9})-([0-9]{1,12})$ ]] || return 0
+  J_PID=$((10#${BASH_REMATCH[2]})); J_SINCE="${BASH_REMATCH[3]}"
+  (( J_PID > 1 )) || return 0
+  d="$DIR/h-$J_PID"
+  if [[ "$key" != queue-* && "$(cat "$d/pid" 2>/dev/null)" == "$J_PID" && "$(stat -f %m "$d" 2>/dev/null)" == "$J_SINCE" ]]; then
+    row="$(ps_snapshot | awk -v p="$J_PID" '$1 == p')"
+    [[ -n "$row" ]] || return 0
+    read -r _ _ pgid uid stat start <<<"$row"
+    [[ "$stat" != Z* ]] || return 0
+    J_KIND=not-a-heavy-job
+    [[ "$uid" == "$(id -u)" ]] && is_heavy_process "$J_PID" || return 0
+    born="$(LC_ALL=C TZ=UTC0 date -j -f '%a %b %e %T %Y' "$(echo $start)" +%s 2>/dev/null)"
+    [[ "$born" =~ ^[0-9]+$ ]] && (( born <= J_SINCE + 1 )) || return 0
+    J_KIND=running
+    [[ "$pgid" == "$J_PID" ]] && J_LEAD="$J_PID"
+    J_MEMBERS="$J_PID=$(echo $start | tr ' ' '_')"
+  else
+    t="$(ticket_of "$J_PID")" && [[ "${t%%-*}" == "$J_SINCE" ]] && alive "$J_PID" && J_KIND=queued
+  fi
+  return 0
+}
+
+# The processes of a job that are still there, as "pid=start " words: those already known (same start, so not a
+# reused pid), everything below them and, when heavy leads its own process group, everything in that group. A group
+# shared with the caller is never taken as a whole. Only this user's processes, and never this `heavy stop` itself.
+job_members() {   # <group leader or 0> <known members>
+  ps_snapshot | awk -v uid="$(id -u)" -v me="$$" -v lead="$1" -v known="$2" '
+    BEGIN { n = split(known, k, " "); for (i = 1; i <= n; i++) { split(k[i], a, "="); want[a[1]] = a[2] } }
+    { ids[NR] = $1; par[$1] = $2; grp[$1] = $3; own[$1] = $4; st[$1] = $5; start[$1] = $6 "_" $7 "_" $8 "_" $9 "_" $10 }
+    function mine(x,   d) { for (d = 0; x > 1 && d < 64; d++) { if (x == me) return 1; x = par[x] } return 0 }
+    function usable(x) { return x > 1 && own[x] == uid && st[x] !~ /^Z/ && !mine(x) }
+    END {
+      for (i = 1; i <= NR; i++) { x = ids[i]; if ((x in want) && start[x] == want[x] && usable(x)) set[x] = 1 }
+      do {
+        grew = 0
+        for (i = 1; i <= NR; i++) {
+          x = ids[i]
+          if (!(x in set) && usable(x) && ((par[x] in set) || (lead > 0 && grp[x] == lead))) { set[x] = 1; grew = 1 }
+        }
+      } while (grew)
+      for (i = 1; i <= NR; i++) if (ids[i] in set) printf "%s=%s ", ids[i], start[ids[i]]
+    }'
+}
+
+# signals every member but the excluded pid
+signal_members() {   # <signal> <members> [excluded pid]
+  local m
+  for m in $2; do [[ "${m%%=*}" == "${3:-}" ]] || kill "-$1" "${m%%=*}" 2>/dev/null; done
+}
+
+# the end of a heavy that was killed before it could record its own
+close_killed_job() {
+  local cmd
+  cmd="$(cat "$DIR/h-$J_PID/cmd" 2>/dev/null)"; cmd="${cmd#* :: }"
+  cmd="$(redact_text "$cmd" | tr '\n\t' '  ' | cut -c1-200)"
+  log "end   pid=$J_PID at=$(date +%s) run=$(( $(date +%s) - J_SINCE ))s rc=143 stopped=1 key=$J_PID-$J_SINCE cmd=$cmd"
+  rm -rf "$DIR/h-$J_PID" "$STUCK/$J_PID-$J_SINCE"
+  rm -f "$AWAKE/$J_PID-$J_SINCE"* "$SNOOZE/$J_PID-$J_SINCE"
+}
+
+# prints the outcome of `heavy stop` or `heavy snooze` and returns its exit status
+# uses the caller's: json key; J_PID
+action_fail() {   # <result> <CODE> <message> [exit status] [extra JSON fields]
+  if (( json )); then
+    printf '{"schema":1,"key":"%s","result":"%s"%s,"error":{"code":"%s","message":"%s"}}\n' \
+      "$(json_escape "$key")" "$1" "${5:-}" "$2" "$(json_escape "$3")"
+  else
+    echo "heavy: $3" >&2
+  fi
+  return "${4:-1}"
+}
+
+stop_done() {   # <queued> <forced>
+  if (( json )); then
+    printf '{"schema":1,"key":"%s","result":"stopped","pid":%s,"queued":%s,"forced":%s}\n' "$(json_escape "$key")" "$J_PID" "$1" "$2"
+  elif [[ "$1" == true ]]; then
+    echo "stopped queued job $key (cancelled before it started)"
+  else
+    echo "stopped job $key$([[ "$2" == true ]] && echo " (killed)")"
+  fi
+  return 0
+}
+
+stop_cmd() {
+  local key="" force=0 json=0 forced=false killed_heavy=0 i left wait_secs=10 ticks m remaining=""
+  local usage_text="usage: heavy stop <key> [--force] [--json]"
+  while (( $# )); do
+    case "$1" in
+      --force) force=1 ;;
+      --json) json=1 ;;
+      -*) key=""; break ;;
+      *) [[ -z "$key" ]] || { key=""; break; }; key="$1" ;;
+    esac
+    shift
+  done
+  if (( $# )) || [[ -z "$key" ]]; then
+    [[ " $* " == *" --json "* ]] && json=1
+    action_fail usage USAGE "$usage_text" 2; return
+  fi
+  if test_guard; then action_fail refused TEST_GUARD "HEAVY_TEST is set and the state directory is the real one; refusing" 2; return; fi
+  [[ -n "${HEAVY_TEST:-}" && "${HEAVY_STOP_WAIT:-}" =~ ^[0-9]$ ]] && wait_secs="$HEAVY_STOP_WAIT"   # tests only
+  ticks=$(( wait_secs * 5 ))
+
+  find_job "$key"
+  case "$J_KIND" in
+    not-found) action_fail not-found NOT_FOUND "no job $key"; return ;;
+    not-a-heavy-job) action_fail not-a-heavy-job NOT_A_HEAVY_JOB "pid $J_PID is not the heavy job $key; nothing signalled"; return ;;
+    queued)
+      if ! cancel_cmd "$J_PID" >/dev/null 2>&1; then
+        if alive "$J_PID"; then action_fail not-a-heavy-job NOT_A_HEAVY_JOB "pid $J_PID could not be verified as the queued job $key; not signalled"
+        else action_fail not-found NOT_FOUND "no job $key"; fi
+        return
+      fi
+      for (( i = 0; i < ticks; i++ )); do alive "$J_PID" || break; sleep 0.2; done
+      if alive "$J_PID"; then action_fail still-running STILL_RUNNING "queued pid $J_PID has not ended yet"; return; fi
+      stop_done true false; return ;;
+  esac
+
+  private_state
+  (umask 077; mkdir -p "$STOPPED")
+  find "$STOPPED" -type f -mtime +90 -delete 2>/dev/null
+  # written first: the job's own heavy reads it when it records the end
+  (umask 077; date +%s >"$STOPPED/$J_PID-$J_SINCE")
+  log "stop  pid=$J_PID key=$J_PID-$J_SINCE force=$force"
+  left="$(job_members "$J_LEAD" "$J_MEMBERS")"
+  # heavy first: its trap is then in place before the job under it ends
+  [[ " $left" == *" $J_PID="* ]] && kill -TERM "$J_PID" 2>/dev/null
+  signal_members TERM "$left" "$J_PID"
+  for (( i = 0; i < ticks; i++ )); do
+    [[ -n "$left" ]] || break
+    sleep 0.2
+    left="$(job_members "$J_LEAD" "$left")"
+  done
+  if [[ -n "$left" ]] && (( force )); then
+    forced=true
+    # the job first, so that heavy can record the end and hand its caller the exit status. While heavy is at that,
+    # what it starts is left alone; it is killed too only when it does not end.
+    signal_members KILL "$left" "$J_PID"
+    for (( i = 0; i < 25; i++ )); do
+      sleep 0.2
+      left="$(job_members "$J_LEAD" "$left")"
+      [[ -n "$left" ]] || break
+      if [[ " $left" != *" $J_PID="* ]]; then signal_members KILL "$left"
+      elif (( i >= 15 )); then killed_heavy=1; signal_members KILL "$left"; fi
+    done
+    (( killed_heavy )) && close_killed_job
+  fi
+  if [[ -n "$left" ]]; then
+    for m in $left; do remaining="${remaining:+$remaining,}${m%%=*}"; done
+    action_fail still-running STILL_RUNNING "job $key is still running (pids $remaining)$( ((force)) || echo "; use --force to kill it")" 1 \
+      ",\"pid\":$J_PID,\"queued\":false,\"forced\":$forced,\"remaining\":[$remaining]"
+    return
+  fi
+  stop_done false "$forced"
+}
+
+snooze_cmd() {
+  local key="" for_text=1h json=0 secs until
+  local usage_text="usage: heavy snooze <key> [--for <n>[s|m|h|d], up to 30d] [--json]"
+  [[ " $* " == *" --json "* ]] && json=1
+  while (( $# )); do
+    case "$1" in
+      --json) ;;
+      --for) for_text="${2:-}"; shift; (( $# )) || break ;;
+      -*) key=""; break ;;
+      *) [[ -z "$key" ]] || { key=""; break; }; key="$1" ;;
+    esac
+    shift
+  done
+  secs=0
+  if [[ "$for_text" =~ ^([0-9]{1,7})([smhd]?)$ ]]; then
+    secs=$((10#${BASH_REMATCH[1]}))
+    case "${BASH_REMATCH[2]}" in m) secs=$(( secs * 60 )) ;; h) secs=$(( secs * 3600 )) ;; d) secs=$(( secs * 86400 )) ;; esac
+  fi
+  if [[ -z "$key" ]] || (( secs < 1 || secs > 2592000 )); then action_fail usage USAGE "$usage_text" 2; return; fi
+  if test_guard; then action_fail refused TEST_GUARD "HEAVY_TEST is set and the state directory is the real one; refusing" 2; return; fi
+
+  find_job "$key"
+  case "$J_KIND" in
+    not-found) action_fail not-found NOT_FOUND "no job $key"; return ;;
+    not-a-heavy-job) action_fail not-a-heavy-job NOT_A_HEAVY_JOB "pid $J_PID is not the heavy job $key"; return ;;
+    queued) action_fail not-running NOT_RUNNING "job $key is still queued; only a running job can be snoozed"; return ;;
+  esac
+  until=$(( $(now_epoch) + secs ))
+  private_state
+  (umask 077; mkdir -p "$SNOOZE" && echo "$until" >"$SNOOZE/$J_PID-$J_SINCE")
+  rmdir "$STUCK/$J_PID-$J_SINCE" 2>/dev/null   # already reported: report again once the snooze is over
+  log "snooze pid=$J_PID key=$J_PID-$J_SINCE until=$until"
+  if (( json )); then
+    printf '{"schema":1,"key":"%s","result":"snoozed","pid":%s,"snoozedUntil":%s}\n' "$(json_escape "$key")" "$J_PID" "$until"
+  else
+    echo "snoozed job $key for $(fmt_dur "$secs")"
+  fi
+}
+
 CONFIG_KEYS="MIN MAX RESERVE_CORES MIN_FREE_PCT WARM_SECS WARM_CORES POLL STUCK_SECS AGENT_MODE"
 
 config_json() {
@@ -971,7 +1197,7 @@ RULES          $RULES
 EOF
 }
 
-usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; }
 
 SHIM_DIR="$(cfg SHIM_DIR "$HOME/.local/share/heavylock/shims")"
 
@@ -1208,6 +1434,8 @@ case "${1:-}" in
   stats|history|show) query_cmd "$@" ;;
   bump) shift; bump_cmd "$@"; exit $? ;;
   cancel) shift; cancel_cmd "$@"; exit $? ;;
+  stop) shift; stop_cmd "$@"; exit $? ;;
+  snooze) shift; snooze_cmd "$@"; exit $? ;;
   config)
     shift
     case "${1:-}" in
@@ -1243,7 +1471,7 @@ t_enq=$(date +%s)
 watcher=""
 cleanup() {
   [[ -n "$watcher" ]] && kill "$watcher" 2>/dev/null
-  rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")" "$AWAKE/$me"-*; rm -rf "$holder" "$STUCK/$me"-*
+  rm -f "$ticket" "$PRIO"/*-"$(printf '%07d' "$me")" "$AWAKE/$me"-* "$SNOOZE/$me"-*; rm -rf "$holder" "$STUCK/$me"-*
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
@@ -1294,10 +1522,15 @@ if (( STUCK_SECS > 0 )); then
   ) >/dev/null 2>&1 </dev/null &
   watcher=$!
 fi
-trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me at=$(date +%s) rc=130(INT) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 130' INT
-trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; log "end   pid=$me at=$(date +%s) rc=143(TERM) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 143' TERM
+# " stopped=1" when `heavy stop` asked for this job
+stopped_tag() { [[ -e "$STOPPED/$me-$since_key" ]] && printf ' stopped=1'; }
+trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me at=$(date +%s) rc=130(INT)$(stopped_tag) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 130' INT
+trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; log "end   pid=$me at=$(date +%s) rc=143(TERM)$(stopped_tag) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 143' TERM
 wait "$child"
 rc=$?
+tag="$(stopped_tag)"
+# a stopped job never reads as a success or a failure of its own, also when it handled the signal and exited
+[[ -n "$tag" ]] && rc=143
 t_end=$(date +%s)
-log "end   pid=$me at=$t_end run=$(( t_end - t_start ))s rc=$rc key=$me-$since_key cmd=$cmd_short"
+log "end   pid=$me at=$t_end run=$(( t_end - t_start ))s rc=$rc$tag key=$me-$since_key cmd=$cmd_short"
 exit "$rc"

@@ -116,6 +116,18 @@ final class QueryTests: XCTestCase {
         XCTAssertEqual(renamed["session_current_name"] as? String, "Payment flow refactor")
     }
 
+    func testStoppedJobsAreNeitherFailedNorInterrupted() throws {
+        let now = Int(QueryScenario.now)
+        let stopped = ["5003-\(now - 40000)", "5004-\(now - 30000)"]
+        try FileManager.default.createDirectory(atPath: s.dir + "/stopped", withIntermediateDirectories: true)
+        for key in stopped { try "".write(toFile: s.dir + "/stopped/" + key, atomically: true, encoding: .utf8) }
+        let jobs = objects(history("--result", "stopped")["jobs"])
+        XCTAssertEqual(jobs.map { $0["result"] as? String }, ["stopped", "stopped"])
+        XCTAssertEqual(keys(history("--result", "stopped")), stopped.reversed())
+        XCTAssertEqual(history("--result", "interrupted")["matched"] as? Int, 0)
+        XCTAssertEqual(history("--result", "failed")["matched"] as? Int, 0)
+    }
+
     func testFilters() {
         XCTAssertEqual(history()["matched"] as? Int, 27)
         XCTAssertEqual(keys(history("--result", "running")).map { String($0.prefix(4)) }, ["4101", "4102"])

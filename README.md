@@ -190,6 +190,40 @@ exclude pnpm[[:space:]]+test:smoke
 
 Other commands: `heavy status [--json]`, `heavy classify "<cmd>"`, `heavy version`.
 
+### Stopping, snoozing and restarting
+
+`<key>` is the `key` of a job in `heavy status --json` (`<pid>-<start epoch>`, or `queue-<pid>-<epoch>` for a queued one). Only your own account's jobs can be acted on.
+
+- `heavy stop <key> [--force] [--json]`: sends SIGTERM to the job and waits up to 10 s. `--force` then sends SIGKILL to what is left; without it nothing is ever killed. Before signalling, heavy checks that the pid is still a `heavy` process that is no younger than the job, so a reused pid is not touched. When `heavy` leads its process group (a command typed in a shell), the whole group is signalled; otherwise `heavy` and every process below it, so that the script or agent that called it survives. The caller gets a non-zero exit status (143, or 137 if `heavy` itself had to be killed), and the job shows as `stopped` in `heavy history` (`--result stopped`) and `heavy show`. A queued job is cancelled, as by `heavy cancel`.
+- `heavy snooze <key> [--for 1h] [--json]`: no stuck notification for this running job until the time is over (`s`, `m`, `h` or `d`, default `1h`, at most `30d`) or the job ends. A job still stuck then is reported again. `heavy status --json` has `snoozedUntil` (epoch seconds, or `null`) per running job; `stuck` and the gate's counting are unchanged.
+- `heavy daemon restart [--json]`: restarts the installed `heavyd` without rewriting its LaunchAgent. Jobs are not affected.
+
+With `--json`, success is one of
+
+```json
+{"schema":1,"key":"4101-1797999000","result":"stopped","pid":4101,"queued":false,"forced":false}
+{"schema":1,"key":"4101-1797999000","result":"snoozed","pid":4101,"snoozedUntil":1798002600}
+{"schema":1,"result":"restarted","label":"io.github.fantasywind.heavylock.heavyd"}
+```
+
+and a failure carries `result` and a stable error code:
+
+```json
+{"schema":1,"key":"4101-1797999000","result":"still-running","pid":4101,"queued":false,"forced":false,"remaining":[4101,4102],"error":{"code":"STILL_RUNNING","message":"…"}}
+```
+
+| Code | `result` | Exit | Meaning |
+|---|---|---|---|
+| `NOT_FOUND` | `not-found` | 1 | no running or queued job with this key |
+| `NOT_A_HEAVY_JOB` | `not-a-heavy-job` | 1 | the pid is not (or no longer) that `heavy` job; nothing was signalled |
+| `STILL_RUNNING` | `still-running` | 1 | processes listed in `remaining` did not end |
+| `NOT_RUNNING` | `not-running` | 1 | `snooze` of a queued job |
+| `USAGE` | `usage` | 2 | wrong arguments of `stop` or `snooze` |
+| `TEST_GUARD` | `refused` / `failed` | 2 | `HEAVY_TEST` is set and the real state directory or `launchctl` would be used |
+| `DAEMON_NOT_INSTALLED` | `failed` | 1 | `daemon restart` without an installed LaunchAgent |
+| `DAEMON_RESTART_FAILED` | `failed` | 1 | `launchctl bootstrap` kept failing |
+| `LAUNCHCTL_UNAVAILABLE` | `failed` | 2 | `HEAVY_LAUNCHCTL` is not an executable |
+
 ## The menu bar app
 
 - **Icon**: one cell per allowed concurrent job.

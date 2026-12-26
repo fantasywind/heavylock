@@ -49,6 +49,8 @@ public struct QueryContext {
     public var coreGroups: [String]
     var state: String { config.state }
     var databasePath: String { state + "/stats.db" }
+    /// jobs `heavy stop` was used on, one marker file per job key
+    var stoppedKeys: Set<String> { Set((try? FileManager.default.contentsOfDirectory(atPath: state + "/stopped")) ?? []) }
 
     public init(config: HeavyConfig = .load(), now: Double = Date().timeIntervalSince1970, version: String,
                 memoryTotal: Int = Int(ProcessInfo.processInfo.physicalMemory),
