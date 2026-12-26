@@ -93,7 +93,7 @@ public enum Query {
         var json = false
         var rest = arguments.dropFirst()
         let allowed: [String: Set<String>] = [
-            "stats": ["--range"],
+            "stats": ["--range", "--bucket"],
             "history": ["--limit", "--cursor", "--from", "--to", "--search", "--project", "--session", "--result", "--min-run"],
             "show": [],
         ]
@@ -112,7 +112,12 @@ public enum Query {
         switch command {
         case "stats":
             guard words.isEmpty, let range = options["--range"] else { throw usage }
-            return try StatsQuery(context).run(range)
+            var bucket: Int?
+            if let value = options["--bucket"] {
+                guard let seconds = StatsQuery.fineBuckets[range], value == String(seconds) else { throw usage }
+                bucket = seconds
+            }
+            return try StatsQuery(context).run(range, bucket: bucket)
         case "history":
             guard words.isEmpty else { throw usage }
             return try HistoryQuery(context).run(options)

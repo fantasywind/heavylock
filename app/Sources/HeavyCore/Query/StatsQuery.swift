@@ -5,6 +5,9 @@ import Foundation
 
 struct StatsQuery {
     static let ranges: [String: (bucket: Int, count: Int)] = ["1h": (15, 240), "24h": (300, 288), "7d": (1800, 336), "30d": (3600, 720)]
+    /// The narrower bucket `--bucket` may ask for, one per range. The samples are about 5 seconds apart, so a
+    /// 5-second bucket can be empty while the sampler runs; a reader decides whether to join across it.
+    static let fineBuckets: [String: Int] = ["1h": 5, "24h": 60, "7d": 600]
     static let maxJobs = 50
     static let maxLanes = 6
     static let maxTop = 8
@@ -12,7 +15,7 @@ struct StatsQuery {
     let context: QueryContext
     init(_ context: QueryContext) { self.context = context }
 
-    func run(_ range: String) throws -> JSON {
+    func run(_ range: String, bucket: Int? = nil) throws -> JSON {
         guard range == "now" || Self.ranges[range] != nil else { throw QueryError.usage("--range takes now, 1h, 24h, 7d or 30d") }
         let state = context.state
         let config = context.config
@@ -76,7 +79,8 @@ struct StatsQuery {
             "queued": .array(queued),
         ]
         if let db, let spec = Self.ranges[range] {
-            out.merge(try history(db, range, bucket: spec.bucket, count: spec.count, live: Set(holders.map(\.key)))) { a, _ in a }
+            let width = bucket ?? spec.bucket
+            out.merge(try history(db, range, bucket: width, count: spec.bucket * spec.count / width, live: Set(holders.map(\.key)))) { a, _ in a }
         }
         return .object(out)
     }

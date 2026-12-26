@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `heavy stats --bucket <seconds>`: narrower buckets for one range (`5` for `1h`, `60` for `24h`, `600` for `7d`). Without it the answer is unchanged.
+
 ### Fixed
 
 - `heavy daemon install` over a running `heavyd` waits for the old one to end instead of failing with "Bootstrap failed: 5".
