@@ -40,7 +40,7 @@
 # bash reads scripts incrementally, so editing in place breaks running gates.
 # SPDX-License-Identifier: MIT
 
-HEAVY_VERSION="0.6.0"
+HEAVY_VERSION="0.6.1"
 SELF_NAME="${0##*/}"
 
 # invoked through a shim (a symlink named after a tool): handled below once classify() exists
@@ -975,7 +975,8 @@ find_job() {
 
 # The processes of a job that are still there, as "pid=start " words: those already known (same start, so not a
 # reused pid), everything below them and, when heavy leads its own process group, everything in that group. A group
-# shared with the caller is never taken as a whole. Only this user's processes, and never this `heavy stop` itself.
+# shared with the caller is never taken as a whole. Only this user's processes, and never the one that asks or anything
+# below it. Fails when the process list could not be read, which is not the same as nothing being left.
 job_members() {   # <group leader or 0> <known members>
   ps_snapshot | awk -v uid="$(id -u)" -v me="$$" -v lead="$1" -v known="$2" '
     BEGIN { n = split(known, k, " "); for (i = 1; i <= n; i++) { split(k[i], a, "="); want[a[1]] = a[2] } }
@@ -983,6 +984,7 @@ job_members() {   # <group leader or 0> <known members>
     function mine(x,   d) { for (d = 0; x > 1 && d < 64; d++) { if (x == me) return 1; x = par[x] } return 0 }
     function usable(x) { return x > 1 && own[x] == uid && st[x] !~ /^Z/ && !mine(x) }
     END {
+      if (!(me in par)) exit 1
       for (i = 1; i <= NR; i++) { x = ids[i]; if ((x in want) && start[x] == want[x] && usable(x)) set[x] = 1 }
       do {
         grew = 0
@@ -993,6 +995,11 @@ job_members() {   # <group leader or 0> <known members>
       } while (grew)
       for (i = 1; i <= NR; i++) if (ids[i] in set) printf "%s=%s ", ids[i], start[ids[i]]
     }'
+}
+
+# what is known of a stopped job's processes, in its marker: once their parent has ended, nothing else leads to them
+record_members() {   # <job key> <members>
+  (umask 077; printf '%s\n' "$2" >"$STATE/.stopped-$$" && mv -f "$STATE/.stopped-$$" "$STOPPED/$1")
 }
 
 # signals every member but the excluded pid
@@ -1072,10 +1079,11 @@ stop_cmd() {
   private_state
   (umask 077; mkdir -p "$STOPPED")
   find "$STOPPED" -type f -mtime +90 -delete 2>/dev/null
-  # written first: the job's own heavy reads it when it records the end
-  (umask 077; date +%s >"$STOPPED/$J_PID-$J_SINCE")
+  # also what an earlier stop saw: it may no longer be below heavy
+  left="$(job_members "$J_LEAD" "$J_MEMBERS $(cat "$STOPPED/$J_PID-$J_SINCE" 2>/dev/null)")"
+  # written before any signal: the job's own heavy reads it and waits for these processes
+  record_members "$J_PID-$J_SINCE" "$left"
   log "stop  pid=$J_PID key=$J_PID-$J_SINCE force=$force"
-  left="$(job_members "$J_LEAD" "$J_MEMBERS")"
   # heavy first: its trap is then in place before the job under it ends
   [[ " $left" == *" $J_PID="* ]] && kill -TERM "$J_PID" 2>/dev/null
   signal_members TERM "$left" "$J_PID"
@@ -1524,10 +1532,28 @@ if (( STUCK_SECS > 0 )); then
 fi
 # " stopped=1" when `heavy stop` asked for this job
 stopped_tag() { [[ -e "$STOPPED/$me-$since_key" ]] && printf ' stopped=1'; }
-trap 'kill -INT "$child" 2>/dev/null; wait "$child"; log "end   pid=$me at=$(date +%s) rc=130(INT)$(stopped_tag) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 130' INT
-trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; log "end   pid=$me at=$(date +%s) rc=143(TERM)$(stopped_tag) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 143' TERM
+# A stopped job is over when every process of it is: the one heavy started may end on TERM while what that one started
+# lives on. Until then heavy stays, so the job keeps its slot and `heavy stop --force` still finds it.
+linger_stopped() {
+  local key="$me-$since_key" left next lead=0
+  [[ -e "$STOPPED/$key" ]] || return 0
+  trap '' INT TERM   # from here only SIGKILL ends heavy; what it runs below inherits this
+  [[ "$(ps -o pgid= -p "$me" | tr -d ' ')" == "$me" ]] && lead="$me"
+  read -r left <"$STOPPED/$key"
+  while :; do
+    if next="$(job_members "$lead" "$left")"; then
+      [[ -n "$next" ]] || break
+      [[ "$next" == "$left" ]] || record_members "$key" "$next"
+      left="$next"
+    fi
+    sleep 1
+  done
+}
+trap 'kill -INT "$child" 2>/dev/null; wait "$child"; linger_stopped; log "end   pid=$me at=$(date +%s) rc=130(INT)$(stopped_tag) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 130' INT
+trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; linger_stopped; log "end   pid=$me at=$(date +%s) rc=143(TERM)$(stopped_tag) key=$me-$since_key cmd=$cmd_short"; cleanup; exit 143' TERM
 wait "$child"
 rc=$?
+linger_stopped
 tag="$(stopped_tag)"
 # a stopped job never reads as a success or a failure of its own, also when it handled the signal and exited
 [[ -n "$tag" ]] && rc=143

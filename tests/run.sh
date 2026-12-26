@@ -450,6 +450,21 @@ wait "$job"; jrc=$?
 check "--force kills it after the wait" '[[ $rc == 0 && "$(jsonf "$out" result)" == stopped && "$(jsonf "$out" forced)" == true && $jrc != 0 ]] && gone "$stubborn"' "rc=$rc jrc=$jrc $out"
 check "a forced stop leaves one end line, marked stopped, and no holder" '[[ $(grep -c "end .*key=$key " "$HEAVY_HOME/heavy.log") == 1 && -z "$(ls "$HEAVY_HOME/holders")" ]] && grep -q "stopped=1 key=$key " "$HEAVY_HOME/heavy.log"' "$(cat "$HEAVY_HOME/heavy.log")"
 
+# the process heavy started ends on TERM while the one below it does not: heavy waits, and --force still finds it
+# (a shell that runs its last command without exec, as bash 3.2 does in a list, makes any job look like this)
+rm -f "$TMP/stubborn.pid"
+start orphan bash -c 'bash -c "trap \"\" TERM; echo \$\$ >\"\$1\"; while :; do sleep 0.2; done" _ "$1" & wait' _ "$TMP/stubborn.pid"
+waitfor '[[ -s "$TMP/stubborn.pid" ]]' 50
+stubborn="$(cat "$TMP/stubborn.pid")"
+out="$("$HEAVY" stop "$key" --json)"; rc=$?
+sleep 2
+check "heavy stays while anything of a stopped job lives" '[[ $rc == 1 && "$(jsonf "$out" result)" == still-running && -d "$HEAVY_HOME/holders/h-$job" ]] && ! gone "$stubborn" && ! gone "$job"' "rc=$rc $out"
+out="$("$HEAVY" stop "$key" --json)"; rc=$?
+check "a second stop finds what lost its parent" '[[ $rc == 1 && "$(jsonf "$out" result)" == still-running ]] && ! gone "$job"' "rc=$rc $out"
+out="$("$HEAVY" stop "$key" --force --json)"; rc=$?
+wait "$job"; jrc=$?
+check "--force clears it, and heavy then ends the job" '[[ $rc == 0 && "$(jsonf "$out" forced)" == true && $jrc == 143 && $(grep -c "end .*key=$key " "$HEAVY_HOME/heavy.log") == 1 && -z "$(ls "$HEAVY_HOME/holders")" ]] && gone "$stubborn"' "rc=$rc jrc=$jrc $out"
+
 # heavy as the leader of its own process group (as from an interactive shell): the whole group goes, also orphans
 rm -f "$TMP/grand"
 set -m
