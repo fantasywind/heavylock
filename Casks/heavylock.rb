@@ -1,6 +1,6 @@
 cask "heavylock" do
-  version "0.4.0"
-  sha256 "b8aa17be3a713111b4968d6e290e19560b90569b2f15e6c696991a36a97b59c7"
+  version "0.5.0"
+  sha256 "7953e085ace9bad12be0c229feea7b0d920cfb4108abdf18b4f512d94eec9dc3"
 
   url "https://github.com/fantasywind/heavylock/releases/download/v#{version}/HeavyLock-#{version}.zip"
   name "HeavyLock"
