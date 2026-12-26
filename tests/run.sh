@@ -19,7 +19,7 @@ cat >"$TMP/fake-launchctl" <<FAKE
 #!/bin/bash
 echo "\$*" >>"$TMP/launchctl.calls"
 case "\$1" in
-  bootstrap) : >"$TMP/loaded" ;;
+  bootstrap) if [[ -f "$TMP/busy" ]]; then rm -f "$TMP/busy"; exit 5; fi; : >"$TMP/loaded" ;;
   bootout) rm -f "$TMP/loaded" ;;
   print) [[ -f "$TMP/loaded" ]] ;;
 esac
@@ -475,6 +475,8 @@ check "plist keeps the sampler out of the background band, where an overloaded m
 check "plist hands HEAVY_HOME to the daemon" '[[ "$(plutil -extract EnvironmentVariables.HEAVY_HOME raw "$plist")" == "$HEAVY_HOME" ]]'
 check "plist logs into the state directory" '[[ "$(plutil -extract StandardOutPath raw "$plist")" == "$HEAVY_HOME/heavyd.log" ]]'
 check "install boots out then bootstraps the job" '[[ "$(sed -n 2p "$TMP/launchctl.calls")" == "bootout gui/0000/io.github.fantasywind.heavylock.heavyd" && "$(sed -n 3p "$TMP/launchctl.calls")" == "bootstrap gui/0000 $plist" ]]' "$(cat "$TMP/launchctl.calls")"
+: >"$TMP/busy"; "$HEAVY" daemon install >/dev/null 2>&1; rc=$?
+check "install tries again while launchd is still removing the old job" '[[ $rc == 0 && ! -f "$TMP/busy" && -f "$TMP/loaded" ]]' "rc=$rc"
 check "install leaves the real LaunchAgents directory alone" '[[ "$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E "lilas|heavy|waitboard")" == "$la_before" ]]'
 out="$("$HEAVY" daemon status 2>&1)"
 check "status sees the plist and the loaded job" '[[ "$out" == *present* && "$out" == *"launchd    loaded"* && "$out" == *"none (the app"* ]]' "$out"

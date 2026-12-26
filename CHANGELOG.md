@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `heavy daemon install` over a running `heavyd` waits for the old one to end instead of failing with "Bootstrap failed: 5".
+
 ## 0.5.0 — 2026-12-26
 
 ### Added
