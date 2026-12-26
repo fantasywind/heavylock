@@ -34,11 +34,15 @@ final class ContractTests: XCTestCase {
             ("show-" + ended, ["show", "--json", ended]),
             ("show-" + old, ["show", "--json", old]),
             ("error-not-found", ["show", "--json", "1-2"]),
+            ("history-summary-7d", ["history", "--json", "--summary", "--range", "7d"]),
         ]
         let write = ProcessInfo.processInfo.environment["HEAVY_WRITE_FIXTURES"] != nil
         if write { try FileManager.default.createDirectory(atPath: fixtureDir, withIntermediateDirectories: true) }
         for (name, arguments) in examples {
-            let output = Query.run(arguments, s.context).output
+            var context = s.context
+            context.calendar = Calendar(identifier: .gregorian)
+            context.calendar.timeZone = TimeZone(identifier: "UTC")!
+            let output = Query.run(arguments, context).output
             let path = "\(fixtureDir)/\(name).json"
             if write { try (output + "\n").write(toFile: path, atomically: true, encoding: .utf8) }
             let expected = try XCTUnwrap(FileManager.default.contents(atPath: path), "no example \(name)")

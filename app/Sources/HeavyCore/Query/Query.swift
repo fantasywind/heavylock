@@ -47,6 +47,8 @@ public struct QueryContext {
     public var isAlive: (Int) -> Bool
     public var project: (String) -> String
     public var coreGroups: [String]
+    /// whose hours and days `history --summary` counts by
+    var calendar = Calendar.current
     var state: String { config.state }
     var databasePath: String { state + "/stats.db" }
 
@@ -86,21 +88,25 @@ public enum Query {
     }
 
     private static func answer(_ arguments: [String], _ context: QueryContext) throws -> JSON {
-        let usage = QueryError.usage("usage: heavy stats --json --range now|1h|24h|7d|30d | history --json [options] | show --json <key>")
+        let usage = QueryError.usage("usage: heavy stats --json --range now|1h|24h|7d|30d | history --json [options] | history --json --summary --range 24h|7d|30d [options] | show --json <key>")
         guard let command = arguments.first else { throw usage }
         var options: [String: String] = [:]
         var words: [String] = []
         var json = false
+        var summary = false
         var rest = arguments.dropFirst()
         let allowed: [String: Set<String>] = [
             "stats": ["--range"],
-            "history": ["--limit", "--cursor", "--from", "--to", "--search", "--project", "--session", "--result", "--min-run"],
+            "history": ["--limit", "--cursor", "--from", "--to", "--search", "--project", "--session", "--result", "--min-run",
+                        "--min-wait", "--started-from", "--started-to", "--range"],
             "show": [],
         ]
         guard let names = allowed[command] else { throw usage }
         while let word = rest.popFirst() {
             if word == "--json" {
                 json = true
+            } else if word == "--summary", command == "history" {
+                summary = true
             } else if word.hasPrefix("--") {
                 guard names.contains(word), let value = rest.popFirst() else { throw usage }
                 options[word] = value
@@ -115,6 +121,8 @@ public enum Query {
             return try StatsQuery(context).run(range)
         case "history":
             guard words.isEmpty else { throw usage }
+            if summary { return try HistorySummary(context).run(options) }
+            guard options["--range"] == nil else { throw usage }
             return try HistoryQuery(context).run(options)
         default:
             guard words.count == 1 else { throw usage }

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- `heavy history --json --summary --range 24h|7d|30d`: jobs per hour or day by outcome, median wait, core hours and projects, without listing the jobs.
+- `heavy history` filters `--min-wait`, `--started-from` and `--started-to`.
+
 ### Fixed
 
 - `heavy daemon install` over a running `heavyd` waits for the old one to end instead of failing with "Bootstrap failed: 5".

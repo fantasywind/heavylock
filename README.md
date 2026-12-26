@@ -185,6 +185,8 @@ exclude pnpm[[:space:]]+test:smoke
 - `heavy usage --json [--pid <pid>]`: `cpu` and `rss` of each running job (or one pid).
 - `heavy events --json [--limit <n>]`: the last n log entries (default 100) as a JSON array.
 - `heavy stats --json --range now|1h|24h|7d|30d`, `heavy history --json [options]`, `heavy show --json <key>`: what ran, for whom, how long it waited and what it used. They need `heavyd` 0.4.0 or later and answer errors as JSON too; examples of every answer are in `app/Tests/Fixtures/cli/`. To run a program that is itself called `stats`, `history` or `show`, use `heavy -- stats`. `30d` comes in one-hour buckets; besides load, memory and queue the series include `swap_used` and `disk_free` (bytes) and `thermal_max` (0–3), and while `heavyd` samples, `machine.cores_busy` lists each core's busy share and performance level.
+  - `history` filters: `--from`/`--to` (jobs that overlap the span), `--started-from`/`--started-to` (jobs that started in it, the end excluded), `--search`, `--project`, `--session`, `--result ok|failed|interrupted|unknown|running`, `--min-run <seconds>` and `--min-wait <seconds>`.
+  - `heavy history --json --summary --range 24h|7d|30d` counts instead of listing: jobs per hour (`24h`) or calendar day in `buckets` by outcome, their `totals`, the median wait, the core hours and the projects of the range. It takes the filters above, and counts a job in the bucket it started in.
 - `heavy config --json`, `heavy config set <KEY> <value>`: read or write the settings above.
 - `heavy bump <pid>`: move a queued job to the head of the queue. `heavy cancel <pid>`: drop a queued job and stop its waiting `heavy`.
 
