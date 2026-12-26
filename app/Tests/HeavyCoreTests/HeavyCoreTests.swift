@@ -87,6 +87,17 @@ final class DaemonLinkTests: XCTestCase {
 }
 
 final class SamplerTests: XCTestCase {
+    /// A 1 s timer whose ticks come a few milliseconds early or late still writes one row per 5 s, not per 6.
+    func testRowsStayFiveSecondsApartWithAJitteryTimer() {
+        var last = 1000.0, writes = 0
+        for tick in 1...3000 {
+            let now = 1000 + Double(tick) + (tick % 2 == 0 ? 0.03 : -0.03) - Double(tick % 7) * 0.002
+            if Sampler.isDue(now, since: last, interval: 5) { last = now; writes += 1 }
+        }
+        XCTAssertEqual(writes, 600)
+        XCTAssertFalse(Sampler.isDue(1004.2, since: 1000, interval: 5), "not a second early")
+    }
+
     func testReadOnlySamplerWritesNothingToStatsDb() throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(atPath: dir); unsetenv("HEAVY_HOME"); unsetenv("HEAVY_CONFIG") }

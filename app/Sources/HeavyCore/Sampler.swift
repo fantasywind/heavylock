@@ -167,6 +167,7 @@ public final class Sampler {
     private var machineAcc: (sum: Double, n: Int) = (0, 0)
     private var pressureMax = 0
     private var lastPersist: Double = 0
+    private var lastRefresh: Double = 0
     private var schemaReady = false
     private var schemaRetryAt: Double = 0
     private var lastRollup: Double = 0
@@ -449,7 +450,7 @@ public final class Sampler {
         }
         machineAcc = (machineAcc.sum + busy, machineAcc.n + 1)
         pressureMax = max(pressureMax, pressure)
-        if now - lastPersist >= persistInterval {
+        if Self.isDue(now, since: lastPersist, interval: persistInterval) {
             if persists && acquireWriterLock() {
                 persist(now, wip: wip, free: free, queueCount: queue.count)
             } else if let db {
@@ -457,7 +458,7 @@ public final class Sampler {
                 acc = [:]
                 machineAcc = (0, 0)
                 pressureMax = 0
-                refreshCache(db, now, liveKeys: wip.map(\.key))
+                refreshIfDue(db, now, liveKeys: wip.map(\.key))
             }
         }
 
@@ -465,6 +466,20 @@ public final class Sampler {
     }
 
     // MARK: 5-second persistence
+
+    /// Whether `interval` has passed, give or take the jitter of the 1 s timer. Every row counts for 5 s of CPU time, so
+    /// the rows have to be 5 s apart: waiting for the full interval would let a tick that comes a few milliseconds early
+    /// push the row to the 6th second.
+    static func isDue(_ now: Double, since last: Double, interval: Double) -> Bool {
+        now - last >= interval - min(interval / 10, 0.5)
+    }
+
+    /// The values derived from the database serve the menu bar only, and the in-memory samples cover what happened since
+    /// they were read, so every other write is often enough.
+    private func refreshIfDue(_ db: DB, _ now: Double, liveKeys: [String]) {
+        guard Self.isDue(now, since: lastRefresh, interval: persistInterval * 2) else { return }
+        refreshCache(db, now, liveKeys: liveKeys)
+    }
 
     private func persist(_ now: Double, wip: [Entry], free: Double, queueCount: Int) {
         lastPersist = now
@@ -509,7 +524,7 @@ public final class Sampler {
         importLog(db, live: jobs)
         cleanup(db, now)
         db.exec("COMMIT")
-        refreshCache(db, now, liveKeys: Array(live))
+        refreshIfDue(db, now, liveKeys: Array(live))
     }
 
     /// The history holds command lines: readable by the owner only, whatever created the files.
@@ -608,6 +623,7 @@ public final class Sampler {
     }
 
     private func refreshCache(_ db: DB, _ now: Double, liveKeys: [String]) {
+        lastRefresh = now
         let hour = now - 3600
         let waits = db.rows("SELECT wait FROM events WHERE kind='start' AND ts>=? AND wait IS NOT NULL", [hour]).compactMap { $0[0] as? Double }
         let fails = db.rows("SELECT rc FROM events WHERE kind='end' AND ts>=?", [hour]).filter { ($0[0] as? Double).map { $0 != 0 } ?? false }.count
