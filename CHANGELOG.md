@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-27
 
 ### Added
 
@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- CPU time of jobs (`core_hours`, `cpu_jobs`) was about 10% too low: most samples were 6 seconds apart and counted as 5. Run `heavy daemon restart` after updating; history recorded earlier is not corrected.
 - `heavy daemon install` over a running `heavyd` waits for the old one to end instead of failing with "Bootstrap failed: 5".
 
 ## 0.5.0 — 2026-12-26
