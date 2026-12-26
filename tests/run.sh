@@ -661,7 +661,7 @@ fake_heavyd() {
   printf '#!/bin/sh\necho "$*" >>"%s"\nif [ "$1" = --version ]; then echo "heavyd %s"; exit 0; fi\necho "ran: $*"; exit 7\n' "$TMP/heavyd.calls" "$2" >"$1"
   chmod +x "$1"
 }
-fake_heavyd "$TMP/fake bin/new" 0.4.0
+fake_heavyd "$TMP/fake bin/new" 0.5.0
 fake_heavyd "$TMP/fake bin/old" 0.3.2
 fake_heavyd "$TMP/fake bin/future" 1.0.0
 # HOME without ~/.local/bin/heavyd, so only what the test names is found

@@ -38,7 +38,7 @@
 # bash reads scripts incrementally, so editing in place breaks running gates.
 # SPDX-License-Identifier: MIT
 
-HEAVY_VERSION="0.4.0"
+HEAVY_VERSION="0.5.0"
 SELF_NAME="${0##*/}"
 
 # invoked through a shim (a symlink named after a tool): handled below once classify() exists
