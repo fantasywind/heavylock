@@ -478,6 +478,11 @@ check "install boots out then bootstraps the job" '[[ "$(sed -n 2p "$TMP/launchc
 : >"$TMP/busy"; "$HEAVY" daemon install >/dev/null 2>&1; rc=$?
 check "install tries again while launchd is still removing the old job" '[[ $rc == 0 && ! -f "$TMP/busy" && -f "$TMP/loaded" ]]' "rc=$rc"
 check "install leaves the real LaunchAgents directory alone" '[[ "$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E "lilas|heavy|waitboard")" == "$la_before" ]]'
+: >"$TMP/launchctl.calls"; : >"$TMP/busy"; before="$(cat "$plist")"
+out="$("$HEAVY" daemon restart --json 2>&1)"; rc=$?
+check "restart boots out, waits for launchd and keeps the plist" '[[ $rc == 0 && "$out" == *"\"result\":\"restarted\""* && ! -f "$TMP/busy" && -f "$TMP/loaded" && "$(cat "$plist")" == "$before" && "$(head -1 "$TMP/launchctl.calls")" == "bootout gui/0000/io.github.fantasywind.heavylock.heavyd" && $(grep -c "^bootstrap" "$TMP/launchctl.calls") == 2 ]]' "rc=$rc $out $(cat "$TMP/launchctl.calls")"
+out="$(HEAVY_LAUNCHCTL=/bin/launchctl "$HEAVY" daemon restart --json 2>&1)"; rc=$?
+check "restart refuses the real launchctl under HEAVY_TEST" '[[ $rc == 2 && "$out" == *"\"code\":\"TEST_GUARD\""* ]]' "rc=$rc $out"
 out="$("$HEAVY" daemon status 2>&1)"
 check "status sees the plist and the loaded job" '[[ "$out" == *present* && "$out" == *"launchd    loaded"* && "$out" == *"none (the app"* ]]' "$out"
 mkdir -p "$HEAVY_HOME"
@@ -489,6 +494,8 @@ out="$("$HEAVY" daemon status --json 2>&1)"
 check "a stale heartbeat is not running" '[[ "$out" == *"\"running\":false"* ]]' "$out"
 out="$("$HEAVY" daemon uninstall 2>&1)"; rc=$?
 check "uninstall boots the job out and removes the plist" '[[ $rc == 0 && ! -e "$plist" && ! -e "$TMP/loaded" && "$(tail -1 "$TMP/launchctl.calls")" == "bootout gui/0000/io.github.fantasywind.heavylock.heavyd" ]]' "rc=$rc $out"
+out="$("$HEAVY" daemon restart --json 2>&1)"; rc=$?
+check "restart without an installed daemon says so" '[[ $rc == 1 && "$out" == *"\"code\":\"DAEMON_NOT_INSTALLED\""* ]]' "rc=$rc $out"
 out="$(HEAVY_HEAVYD="$TMP/missing" "$HEAVY" daemon install 2>&1)"; rc=$?
 check "install fails cleanly when heavyd is missing" '[[ $rc == 1 && ! -e "$plist" ]]' "rc=$rc $out"
 # a cask layout: bin/heavy is a (relative or absolute) link into HeavyLock.app/Contents/Resources/bin, heavyd sits in Contents/MacOS
