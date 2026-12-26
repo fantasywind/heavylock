@@ -455,6 +455,7 @@ check "a forced stop leaves one end line, marked stopped, and no holder" '[[ $(g
 rm -f "$TMP/stubborn.pid"
 start orphan bash -c 'bash -c "trap \"\" TERM; echo \$\$ >\"\$1\"; while :; do sleep 0.2; done" _ "$1" & wait' _ "$TMP/stubborn.pid"
 waitfor '[[ -s "$TMP/stubborn.pid" ]]' 50
+# shellcheck disable=SC2034  # read inside eval-ed check strings
 stubborn="$(cat "$TMP/stubborn.pid")"
 out="$("$HEAVY" stop "$key" --json)"; rc=$?
 sleep 2
