@@ -471,6 +471,7 @@ out="$("$HEAVY" daemon install 2>&1)"; rc=$?
 plist="$TMP/agents/io.github.fantasywind.heavylock.heavyd.plist"
 check "install writes the plist into the given directory" '[[ $rc == 0 && -f "$plist" ]]' "rc=$rc $out"
 check "plist is valid and runs heavyd with KeepAlive" 'plutil -lint "$plist" >/dev/null && [[ "$(plutil -extract ProgramArguments.0 raw "$plist")" == "$TMP/heavyd" && "$(plutil -extract KeepAlive raw "$plist")" == true ]]'
+check "plist keeps the sampler out of the background band, where an overloaded machine starves it" '[[ "$(plutil -extract ProcessType raw "$plist")" == Standard ]]'
 check "plist hands HEAVY_HOME to the daemon" '[[ "$(plutil -extract EnvironmentVariables.HEAVY_HOME raw "$plist")" == "$HEAVY_HOME" ]]'
 check "plist logs into the state directory" '[[ "$(plutil -extract StandardOutPath raw "$plist")" == "$HEAVY_HOME/heavyd.log" ]]'
 check "install boots out then bootstraps the job" '[[ "$(sed -n 2p "$TMP/launchctl.calls")" == "bootout gui/0000/io.github.fantasywind.heavylock.heavyd" && "$(sed -n 3p "$TMP/launchctl.calls")" == "bootstrap gui/0000 $plist" ]]' "$(cat "$TMP/launchctl.calls")"

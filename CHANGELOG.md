@@ -7,6 +7,10 @@
 - `heavy stats --range 30d`, in one-hour buckets. heavyd (or the app) keeps the machine values of each hour for 90 days in a new table, filled from the samples already there; older versions ignore it.
 - `stats` series `swap_used`, `disk_free` and `thermal_max`, top-level `from`, `to` and `bucket_seconds`, and `machine.cores_busy` with each core's busy share and performance level.
 
+### Fixed
+
+- `heavyd` keeps sampling while the machine is overloaded: it ran in the background band, so its heartbeat aged by more than a minute exactly when the load was worth reading. Run `heavy daemon install` once to renew the LaunchAgent.
+
 ## 0.4.0 — 2026-12-23
 
 ### Added

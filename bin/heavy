@@ -1092,7 +1092,7 @@ daemon_cmd() {
         if [[ -n "$env_xml" ]]; then echo "  <key>EnvironmentVariables</key><dict>"; printf '%s' "$env_xml"; echo "  </dict>"; fi
         echo "  <key>RunAtLoad</key><true/>"
         echo "  <key>KeepAlive</key><true/>"
-        echo "  <key>ProcessType</key><string>Background</string>"
+        echo "  <key>ProcessType</key><string>Standard</string>"
         echo "  <key>StandardOutPath</key><string>$(xml_escape "$STATE/heavyd.log")</string>"
         echo "  <key>StandardErrorPath</key><string>$(xml_escape "$STATE/heavyd.log")</string>"
         echo '</dict></plist>'

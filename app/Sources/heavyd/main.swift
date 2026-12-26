@@ -71,7 +71,7 @@ let signalSources = [SIGTERM, SIGINT].map { sig -> DispatchSourceSignal in
 }
 _ = signalSources
 
-let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "heavyd.sample"))
+let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "heavyd.sample", qos: .userInitiated))
 timer.schedule(deadline: .now(), repeating: 1, leeway: .milliseconds(100))
 timer.setEventHandler { sampleOnce() }
 timer.resume()
