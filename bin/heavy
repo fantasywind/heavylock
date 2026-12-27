@@ -1423,6 +1423,13 @@ query_cmd() {
   exec "$bin" query "$@"
 }
 
+# A report nobody reads to the end (`heavy status | head`) ends quietly: the first cat gives up on the closed pipe, the
+# second takes the rest, so the command never writes to it. Never used around a gated job, whose SIGPIPE stays as it was.
+report() {
+  "$@" | { cat 2>/dev/null; cat >/dev/null 2>&1; }
+  return "${PIPESTATUS[0]}"
+}
+
 # ---------- shim mode ----------
 
 if [[ -n "${SHIM_TOOL:-}" ]]; then
@@ -1434,11 +1441,11 @@ else
 # ---------- dispatch ----------
 
 case "${1:-}" in
-  ""|help|-h|--help) usage; exit 0 ;;
-  version|--version) echo "heavy $HEAVY_VERSION"; exit 0 ;;
-  status) shift; load_gate_config; status "$@"; exit $? ;;
-  usage) shift; load_gate_config; usage_cmd "$@"; exit $? ;;
-  events) shift; load_gate_config; events_cmd "$@"; exit $? ;;
+  ""|help|-h|--help) report usage; exit 0 ;;
+  version|--version) report echo "heavy $HEAVY_VERSION"; exit 0 ;;
+  status) shift; load_gate_config; report status "$@"; exit $? ;;
+  usage) shift; load_gate_config; report usage_cmd "$@"; exit $? ;;
+  events) shift; load_gate_config; report events_cmd "$@"; exit $? ;;
   stats|history|show) query_cmd "$@" ;;
   bump) shift; bump_cmd "$@"; exit $? ;;
   cancel) shift; cancel_cmd "$@"; exit $? ;;
@@ -1448,13 +1455,13 @@ case "${1:-}" in
     shift
     case "${1:-}" in
       set) shift; config_set "$@"; exit $? ;;
-      --json) load_gate_config; config_json; exit 0 ;;
-      "") load_gate_config; show_config; exit 0 ;;
+      --json) load_gate_config; report config_json; exit 0 ;;
+      "") load_gate_config; report show_config; exit 0 ;;
       *) echo "usage: heavy config [--json] | set <KEY> <value>" >&2; exit 2 ;;
     esac ;;
-  classify) shift; classify "$*"; exit 0 ;;
+  classify) shift; report classify "$*"; exit 0 ;;
   hook) shift; hook "${1:-pre}" ;;
-  mode) shift; set_mode "$@"; exit $? ;;
+  mode) shift; if [[ $# -gt 0 ]]; then set_mode "$@"; else report set_mode; fi; exit $? ;;
   shim) shift; shim "$@"; exit $? ;;
   daemon) shift; daemon_cmd "$@"; exit $? ;;
   --) shift ;;
