@@ -973,6 +973,20 @@ if [[ -n "${HEAVY_E2E_HEAVYD:-}" ]]; then
 fi
 unset HEAVY_LAUNCH_AGENTS_DIR
 
+echo "closed pipe"
+
+# the reader is gone before heavy writes; with SIGPIPE ignored by the parent a write fails instead of ending the writer
+late() { ( trap '' PIPE; { sleep 0.3; "$HEAVY" "$@" 2>"$TMP/pipe.err"; echo $? >"$TMP/pipe.rc"; } | true ); }
+fresh closedpipe
+for c in help version status "status --json" "usage --json" "events --json" config "config --json" mode "classify pnpm test"; do
+  late $c
+  check "heavy $c ends quietly when its output is closed" '[[ ! -s "$TMP/pipe.err" && $(<"$TMP/pipe.rc") == 0 ]]' "rc=$(<"$TMP/pipe.rc") $(head -c 200 "$TMP/pipe.err")"
+done
+late events --limit nope
+check "a failing report keeps its exit status" '[[ $(<"$TMP/pipe.rc") != 0 ]]'
+{ sleep 0.3; "$HEAVY" sh -c 'echo x; exit 7' 2>/dev/null; echo $? >"$TMP/pipe.rc"; } | true
+check "a gated job still ends by SIGPIPE" '[[ $(<"$TMP/pipe.rc") == 141 ]]' "rc=$(<"$TMP/pipe.rc")"
+
 rm -rf "$TMP"
 echo
 echo "$pass passed, $fail failed"

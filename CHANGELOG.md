@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2 — 2026-12-27
+
+### Fixed
+
+- `heavyd` and the menu bar app no longer end when a program that asked them something hangs up before reading the answer.
+- `heavy status | head` and other reports end quietly instead of printing write errors. Gated commands behave as before.
+
 ## 0.6.1 — 2026-12-27
 
 Includes everything of 0.6.0, which was not released.
