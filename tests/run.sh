@@ -984,8 +984,10 @@ for c in help version status "status --json" "usage --json" "events --json" conf
 done
 late events --limit nope
 check "a failing report keeps its exit status" '[[ $(<"$TMP/pipe.rc") != 0 ]]'
+# the job ends the same way with and without the gate, whatever SIGPIPE disposition the suite was started with
+{ sleep 0.3; sh -c 'echo x; exit 7' 2>/dev/null; echo $? >"$TMP/bare.rc"; } | true
 { sleep 0.3; "$HEAVY" sh -c 'echo x; exit 7' 2>/dev/null; echo $? >"$TMP/pipe.rc"; } | true
-check "a gated job still ends by SIGPIPE" '[[ $(<"$TMP/pipe.rc") == 141 ]]' "rc=$(<"$TMP/pipe.rc")"
+check "a gated job ends like the same job without the gate" '[[ $(<"$TMP/pipe.rc") == $(<"$TMP/bare.rc") ]]' "rc=$(<"$TMP/pipe.rc") bare=$(<"$TMP/bare.rc")"
 
 rm -rf "$TMP"
 echo
