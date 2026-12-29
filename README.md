@@ -185,12 +185,35 @@ exclude pnpm[[:space:]]+test:smoke
 - `heavy usage --json [--pid <pid>]`: `cpu` and `rss` of each running job (or one pid).
 - `heavy events --json [--limit <n>]`: the last n log entries (default 100) as a JSON array.
 - `heavy stats --json --range now|1h|24h|7d|30d`, `heavy history --json [options]`, `heavy show --json <key>`: what ran, for whom, how long it waited and what it used. They need `heavyd` 0.4.0 or later and answer errors as JSON too; examples of every answer are in `app/Tests/Fixtures/cli/`. `--bucket <seconds>` narrows the series and the lanes of one range: `5` for `1h`, `60` for `24h`, `600` for `7d`; no other value is accepted, and without it the answer is as before. Samples are about 5 seconds apart, so some 5-second buckets are `null` while the sampler runs. To run a program that is itself called `stats`, `history` or `show`, use `heavy -- stats`. `30d` comes in one-hour buckets; besides load, memory and queue the series include `swap_used` and `disk_free` (bytes) and `thermal_max` (0–3), and while `heavyd` samples, `machine.cores_busy` lists each core's busy share and performance level.
-  - `history` filters: `--from`/`--to` (jobs that overlap the span), `--started-from`/`--started-to` (jobs that started in it, the end excluded), `--search`, `--project`, `--session`, `--result ok|failed|interrupted|stopped|unknown|running`, `--min-run <seconds>` and `--min-wait <seconds>`.
+  - `history` filters: `--from`/`--to` (jobs that overlap the span), `--started-from`/`--started-to` (jobs that started in it, the end excluded), `--search`, `--project`, `--session`, `--result ok|failed|interrupted|stopped|unknown|running`, `--min-run <seconds>`, `--min-wait <seconds>` and `--kind` (see [Job kinds](#job-kinds); several separated by commas).
   - `heavy history --json --summary --range 24h|7d|30d` counts instead of listing: jobs per hour (`24h`) or calendar day in `buckets` by outcome, their `totals`, the median wait, the core hours and the projects of the range. It takes the filters above, and counts a job in the bucket it started in.
 - `heavy config --json`, `heavy config set <KEY> <value>`: read or write the settings above.
 - `heavy bump <pid>`: move a queued job to the head of the queue. `heavy cancel <pid>`: drop a queued job and stop its waiting `heavy`.
 
 Other commands: `heavy status [--json]`, `heavy classify "<cmd>"`, `heavy version`.
+
+### Job kinds
+
+Every job object has a `kind`: `test`, `e2e`, `typecheck`, `lint`, `build`, `install`, `script` or `other`. It is decided in this order:
+
+1. a `kind` line of the rules file (`~/.config/heavylock/rules`);
+2. what the command says (`pnpm test`, `cargo clippy`, `node_modules/.bin/tsc`);
+3. for scripts and other commands that do not say: the programs the sampler saw running under the job, by CPU time (a script that starts `jest` is a test run). Only the kind is recorded, never the arguments of those programs;
+4. a guess from the file name (`run-tests.sh`);
+5. `script` or `other`.
+
+```
+kind e2e (^|[[:space:]/])smoke\.sh
+kind lint ^check-style
+```
+
+Jobs recorded by older versions are classified from their command when read; the history is not rewritten.
+
+`heavy stats` for a range adds:
+
+- `kinds` and `projects_kinds`: jobs, seconds run, core hours and failures per kind, overall and per project (the 20 busiest; the rest share the entry whose `name` is `null`).
+- `segments` in each of `lanes` and `lanes_other`: stretches of work in time order that do not overlap, each with the `kind` that used most CPU, the number of `jobs` and `failed` ones, their composition in `kinds` and up to two job `keys`. Jobs that run at the same time share a segment. The slots are `segment_seconds` long (30 s for `1h`, 10 min for `24h`, 1 h for `7d`, 4 h for `30d`), whatever `--bucket` says.
+- `segment_jobs`: what a hover card needs of the jobs those keys name.
 
 ### Stopping, snoozing and restarting
 

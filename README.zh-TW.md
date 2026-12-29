@@ -185,12 +185,35 @@ exclude pnpm[[:space:]]+test:smoke
 - `heavy usage --json [--pid <pid>]`：每個執行中工作（或指定 pid）的 `cpu` 與 `rss`。
 - `heavy events --json [--limit <n>]`：最後 n 筆紀錄（預設 100），輸出成 JSON 陣列。
 - `heavy stats --json --range now|1h|24h|7d|30d`、`heavy history --json [options]`、`heavy show --json <key>`：跑了什麼、為誰跑、等了多久、用了多少資源。需要 `heavyd` 0.4.0 以上，錯誤也以 JSON 回應；每種回應的範例在 `app/Tests/Fixtures/cli/`。`--bucket <秒>` 讓單一範圍的序列與 lanes 使用較窄的格寬：`1h` 為 `5`、`24h` 為 `60`、`7d` 為 `600`；其他值一律不接受，不帶此參數時回應與原本相同。取樣間隔約 5 秒，因此 5 秒格在取樣進行中也可能出現 `null`。要執行本身就叫 `stats`、`history`、`show` 的程式，請寫 `heavy -- stats`。`30d` 以每小時一格回應；除負載、記憶體與排隊外，序列另含 `swap_used`、`disk_free`（位元組）與 `thermal_max`（0–3）；`heavyd` 取樣期間，`machine.cores_busy` 列出各核心的忙碌比例與效能分級。
-  - `history` 的篩選：`--from`／`--to`（與時段重疊的工作）、`--started-from`／`--started-to`（在時段內開始的工作，不含結束點）、`--search`、`--project`、`--session`、`--result ok|failed|interrupted|stopped|unknown|running`、`--min-run <秒>` 與 `--min-wait <秒>`。
+  - `history` 的篩選：`--from`／`--to`（與時段重疊的工作）、`--started-from`／`--started-to`（在時段內開始的工作，不含結束點）、`--search`、`--project`、`--session`、`--result ok|failed|interrupted|stopped|unknown|running`、`--min-run <秒>` 與 `--min-wait <秒>`，以及 `--kind`（見「工作分類」，可用逗號指定多個）。
   - `heavy history --json --summary --range 24h|7d|30d` 只回統計、不列清單：`buckets` 依結果記每小時（`24h`）或每日的工作數，另有 `totals`、等待時間中位數、核心小時與該範圍內的專案。上面的篩選同樣適用；工作算在開始的那一格。
 - `heavy config --json`、`heavy config set <KEY> <value>`：讀寫上面的設定。
 - `heavy bump <pid>`：把排隊中的工作移到佇列最前面。`heavy cancel <pid>`：移除排隊中的工作並結束等待它的 `heavy`。
 
 其他指令：`heavy status [--json]`、`heavy classify "<指令>"`、`heavy version`。
+
+### 工作分類
+
+每個工作物件都有 `kind`：`test`、`e2e`、`typecheck`、`lint`、`build`、`install`、`script` 或 `other`。依下列順序決定：
+
+1. 規則檔（`~/.config/heavylock/rules`）的 `kind` 行；
+2. 指令本身寫明的（`pnpm test`、`cargo clippy`、`node_modules/.bin/tsc`）；
+3. 指令看不出來的腳本等：取樣時在該工作底下看到的程式，依 CPU 時間決定（啟動 `jest` 的腳本算測試）。只記分類，不記那些程式的參數；
+4. 依檔名推測（`run-tests.sh`）；
+5. `script` 或 `other`。
+
+```
+kind e2e (^|[[:space:]/])smoke\.sh
+kind lint ^check-style
+```
+
+舊版記錄的工作在讀取時用指令文字分類，不改寫歷史。
+
+`heavy stats` 指定範圍時另外回傳：
+
+- `kinds` 與 `projects_kinds`：各分類的件數、執行秒數、core-hours 與失敗數，整體與依專案（最忙的 20 個，其餘併在 `name` 為 `null` 的一筆）。
+- `lanes` 與 `lanes_other` 的 `segments`：依時間排序、彼此不重疊的工作時段，各有占 CPU 最多的 `kind`、件數 `jobs`、失敗數 `failed`、組成 `kinds`，以及最多兩個工作 `keys`。同時執行的工作併在同一段。每格長度是 `segment_seconds`（`1h` 30 秒、`24h` 10 分鐘、`7d` 1 小時、`30d` 4 小時），不受 `--bucket` 影響。
+- `segment_jobs`：上述 `keys` 所指工作的停留卡片資料。
 
 ### 停止、暫停提醒與重啟
 
