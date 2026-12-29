@@ -142,7 +142,7 @@ final class HistorySummaryTests: XCTestCase {
 
     func testTheRangeIsReadThroughTheIndexOfStartTimes() throws {
         let filter = try HistoryQuery.Filter([:], s.context)
-        let plan = try ReadDB(s.context.databasePath)
+        let plan = try ReadDB(s.context.databasePath, rules: KindRules(""))
             .rows("EXPLAIN QUERY PLAN " + HistorySummary.sql(filter.clauses + ["started >= ?", "started < ?"]), [0.0, 1.0])
         XCTAssertTrue(plan.contains { ($0.last as? String)?.contains("tasks_started") == true }, "\(plan)")
     }

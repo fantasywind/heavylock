@@ -7,10 +7,12 @@ import SQLite3
 final class ReadDB {
     private final class Memo { var texts: [[String: String]] = [[:], [:]] }
     private let shown = Memo()
+    let classifier: Classifier
     private var h: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init(_ path: String) throws {
+    init(_ path: String, rules: KindRules) throws {
+        classifier = Classifier(rules)
         guard FileManager.default.fileExists(atPath: path) else { throw QueryError.noData }
         try open(path, SQLITE_OPEN_READONLY)
         // A read-only connection cannot create the -wal and -shm files of a database that has none, as a copy or a
@@ -32,6 +34,20 @@ final class ReadDB {
             memo.texts[cut ? 1 : 0][text] = shown
             sqlite3_result_text(context, shown, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
         }, nil, nil)
+        // job_kind(cmd, kind_cpu), for `history --kind`
+        sqlite3_create_function(h, "job_kind", 2, SQLITE_UTF8, Unmanaged.passUnretained(classifier).toOpaque(), { context, _, values in
+            guard let values else { return sqlite3_result_null(context) }
+            func text(_ i: Int) -> String? {
+                sqlite3_value_text(values[i]).map { String(decoding: UnsafeBufferPointer(start: $0, count: Int(sqlite3_value_bytes(values[i]))), as: UTF8.self) }
+            }
+            let classifier = Unmanaged<Classifier>.fromOpaque(sqlite3_user_data(context)).takeUnretainedValue()
+            sqlite3_result_text(context, classifier.kind(text(0) ?? "", observed: text(1)).rawValue, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }, nil, nil)
+        // a database the new sampler has not opened yet has no kind_cpu: show it as empty
+        if try !rows("PRAGMA table_info(tasks)").contains(where: { $0[1] as? String == "kind_cpu" })
+            && !rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").isEmpty {
+            _ = try rows("CREATE TEMP VIEW tasks AS SELECT *, NULL AS kind_cpu FROM main.tasks")
+        }
         _ = try rows("PRAGMA query_only=1")
         let version = try rows("SELECT v FROM meta WHERE k='schema'").first?.first as? String
         guard (version.flatMap { Int($0) } ?? 0) >= JobStore.schema else { throw QueryError.outdatedDatabase }

@@ -78,7 +78,7 @@ struct Ticket {
 
 /// A row of `tasks`.
 struct TaskRow {
-    static let columns = "key, pid, started, ended, cwd, project, cmd, samples, peak_cpu, sum_cpu, peak_rss, queued_at, run, rc, session_id, session_name, last_ts"
+    static let columns = "key, pid, started, ended, cwd, project, cmd, samples, peak_cpu, sum_cpu, peak_rss, queued_at, run, rc, session_id, session_name, last_ts, kind_cpu"
 
     let key: String
     let pid: Int
@@ -97,6 +97,8 @@ struct TaskRow {
     let session: String?
     let sessionName: String?
     let lastSample: Double?
+    /// CPU seconds per kind the sampler saw, nil for jobs recorded before it looked
+    let kindCpu: String?
 
     init?(_ r: [Any?]) {
         guard let key = r[0] as? String, let pid = r[1] as? Double, let started = r[2] as? Double else { return nil }
@@ -118,5 +120,6 @@ struct TaskRow {
         session = r[14] as? String
         sessionName = r[15] as? String
         lastSample = r[16] as? Double
+        kindCpu = r[17] as? String
     }
 }

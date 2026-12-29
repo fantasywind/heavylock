@@ -19,7 +19,7 @@ final class QueryScenario {
     init(history: Bool = true) throws {
         dir = NSTemporaryDirectory() + "heavycore-query-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        values = ["HOME": dir, "MAX": "8", "RESERVE_CORES": "4", "STUCK_SECS": "7200"]
+        values = ["HOME": dir, "RULES": dir + "/rules", "MAX": "8", "RESERVE_CORES": "4", "STUCK_SECS": "7200"]
         db = DB(dir + "/stats.db")!
         db.exec(versionOneSchema)
         _ = JobStore.upgrade(db, live: [], project: { $0 })

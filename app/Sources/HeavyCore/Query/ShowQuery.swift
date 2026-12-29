@@ -22,7 +22,7 @@ struct ShowQuery {
         }
         let holder = Holder.all(context.state, isAlive: context.isAlive).first { $0.key == key }
         let db: ReadDB?
-        do { db = try ReadDB(context.databasePath) } catch where holder != nil { db = nil }
+        do { db = try ReadDB(context.databasePath, rules: context.kindRules) } catch where holder != nil { db = nil }
         let row = try db?.rows("SELECT \(TaskRow.columns) FROM tasks WHERE key=?", [key]).first.flatMap(TaskRow.init)
         guard holder != nil || row != nil else { throw QueryError.notFound(key) }
         let sampled = Query.snapshot(context)?.wip.first { $0.key == key }
@@ -52,13 +52,13 @@ struct ShowQuery {
             status = "none"
         }
         let samples = points.isEmpty ? JSON.null : curve(points, from: job.started ?? points[0].ts)
-        return result(job, currentName: currentName, samples: samples, status: status)
+        return result(job, currentName: currentName, samples: samples, status: status, classifier: db?.classifier)
     }
 
-    private func result(_ job: Job, currentName: String?, samples: JSON, status: String) -> JSON {
+    private func result(_ job: Job, currentName: String?, samples: JSON, status: String, classifier: Classifier? = nil) -> JSON {
         .object([
             "schema": .int(Query.schema),
-            "job": job.json(context, commandLimit: Job.showCommandLimit),
+            "job": job.json(context, commandLimit: Job.showCommandLimit, classifier: classifier),
             "session_current_name": .of(currentName),
             "samples": samples,
             "samples_status": .string(status),

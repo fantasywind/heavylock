@@ -24,7 +24,7 @@ struct StatsQuery {
         let sampler = heartbeat != nil ? "heavyd" : lockHeld(DaemonLink.samplerLockPath(state)) ? "app" : "none"
         // `now` leaves the database alone unless the app samples, which publishes no snapshot
         let db: ReadDB?
-        if range == "now" { db = sampler == "app" ? try? ReadDB(context.databasePath) : nil } else { db = try ReadDB(context.databasePath) }
+        if range == "now" { db = sampler == "app" ? try? ReadDB(context.databasePath, rules: context.kindRules) : nil } else { db = try ReadDB(context.databasePath, rules: context.kindRules) }
 
         let holders = Holder.all(state, isAlive: context.isAlive)
         let tickets = Ticket.all(state, isAlive: context.isAlive)
@@ -32,9 +32,9 @@ struct StatsQuery {
         let waiting = Dictionary((snapshot?.queue ?? []).map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         let running = try holders.prefix(Self.maxJobs).map { holder -> JSON in
             let row = range == "now" ? nil : try db?.rows("SELECT \(TaskRow.columns) FROM tasks WHERE key=?", [holder.key]).first.flatMap(TaskRow.init)
-            return Job(row: row, holder: holder, sampled: sampled[holder.key]).json(context)
+            return Job(row: row, holder: holder, sampled: sampled[holder.key]).json(context, classifier: db?.classifier)
         }
-        let queued = tickets.prefix(Self.maxJobs).map { Job(ticket: $0, waiting: waiting[$0.pid]).json(context) }
+        let queued = tickets.prefix(Self.maxJobs).map { Job(ticket: $0, waiting: waiting[$0.pid]).json(context, classifier: db?.classifier) }
 
         let lastRow = try db?.rows("SELECT m.ts, m.busy, m.free, e.pressure, e.swap_used, e.swap_total, e.disk_free, e.thermal FROM machine m LEFT JOIN machine_ext e ON e.ts = m.ts ORDER BY m.ts DESC LIMIT 1").first
         let lastRowTs = lastRow?[0] as? Double
@@ -80,7 +80,8 @@ struct StatsQuery {
         ]
         if let db, let spec = Self.ranges[range] {
             let width = bucket ?? spec.bucket
-            out.merge(try history(db, range, bucket: width, count: spec.bucket * spec.count / width, live: Set(holders.map(\.key)))) { a, _ in a }
+            out.merge(try history(db, range, bucket: width, count: spec.bucket * spec.count / width, holders: holders,
+                                  sampled: sampled)) { a, _ in a }
         }
         return .object(out)
     }
@@ -134,12 +135,14 @@ struct StatsQuery {
         var coreHours: Double { coreSeconds / 3600 }
     }
 
-    private struct GroupKey: Hashable {
+    struct GroupKey: Hashable {
         let kind: String
         let id: String
     }
 
-    private func history(_ db: ReadDB, _ name: String, bucket: Int, count: Int, live: Set<String>) throws -> [String: JSON] {
+    private func history(_ db: ReadDB, _ name: String, bucket: Int, count: Int, holders: [Holder],
+                         sampled: [String: Task]) throws -> [String: JSON] {
+        let live = Set(holders.map(\.key))
         let b = Double(bucket)
         let to = (floor(context.now / b) + 1) * b
         let from = to - Double(count) * b
@@ -173,6 +176,10 @@ struct StatsQuery {
         var none = Group(active: [])
         var unrecorded = Group(active: [])
         let empty = Array(repeating: 0, count: count)
+        var kinds = KindReport(from: from, to: to,
+                               slot: KindReport.slots[name] ?? bucket, stopped: context.stoppedKeys, live: live)
+        // the same names come back row after row
+        var labels: [String: String] = [:], names: [String: String] = [:]
         // +started keeps the planner on the index over `ended`, which is the selective one
         for r in try db.rows("SELECT \(TaskRow.columns) FROM tasks WHERE (ended >= ? OR ended IS NULL) AND +started <= ?", [from, to]) {
             guard let row = TaskRow(r) else { continue }
@@ -180,7 +187,8 @@ struct StatsQuery {
             let end = max(row.ended ?? (live.contains(row.key) ? context.now : row.lastSample ?? row.started), row.started)
             guard end >= from else { continue }
             let seconds = long ? row.sumCpu / 100 * 5 : used[row.key] ?? 0
-            let project = Redactor.redact(ProjectLabel.split(row.project).project).text
+            let project = labels[row.project] ?? Redactor.redact(ProjectLabel.split(row.project).project).text
+            labels[row.project] = project
             let session = row.session ?? ""
             let key = session.isEmpty ? GroupKey(kind: "project", id: project) : GroupKey(kind: "session", id: session)
             var group = groups[key] ?? Group(active: empty)
@@ -188,7 +196,14 @@ struct StatsQuery {
             group.coreSeconds += seconds
             for i in index(row.started)...index(end) { group.active[i] += 1 }
             if row.started >= group.latest { group.latest = row.started; group.project = project }
-            if let sessionName = Redactor.shown(row.sessionName), row.started >= group.named { group.named = row.started; group.name = sessionName }
+            if row.started >= group.named, let raw = row.sessionName {
+                let sessionName = names[raw] ?? Redactor.redact(raw).text
+                names[raw] = sessionName
+                group.named = row.started
+                group.name = sessionName
+            }
+            kinds.add(row, lane: key, project: project, end: end, coreSeconds: seconds,
+                      kind: db.classifier.kind(row.cmd, observed: row.kindCpu))
             groups[key] = group
             func add(_ g: inout Group) { g.jobs += 1; g.coreSeconds += seconds }
             if !project.isEmpty {
@@ -214,13 +229,25 @@ struct StatsQuery {
         for g in others.values { for i in 0..<count { otherActive[i] += g.active[i] } }
         func total(_ g: Group) -> [String: JSON] { ["core_hours": .of(g.coreHours, places: 4), "jobs": .int(g.jobs)] }
 
+        let segments = kinds.segments(shown: shown.map { $0.0 })
+        let stoppedKeys = context.stoppedKeys
+        let cards = Dictionary(uniqueKeysWithValues: segments.referenced.map { row in
+            (row.key, KindReport.card(row, running: live.contains(row.key), stopped: stoppedKeys.contains(row.key),
+                                      kind: db.classifier.kind(row.cmd, observed: row.kindCpu), sample: sampled[row.key], now: context.now))
+        })
         let sessions = ranked(groups.filter { $0.key.kind == "session" }.map { ($0.key.id, $0.value) }) { $0 }
         return [
+            "kinds": kinds.totals(),
+            "projects_kinds": kinds.projectTotals(),
+            "segment_seconds": JSON.int(kinds.slot),
+            "segment_jobs": JSON.object(cards),
             "from": JSON.of(from), "to": JSON.of(to), "bucket_seconds": JSON.int(bucket),
             "range": .object(["name": .string(name), "from": .of(from), "to": .of(to), "bucket_seconds": .int(bucket), "count": .int(count)]),
             "series": .object(series.mapValues(JSON.array)),
-            "lanes": .array(shown.map { key, g in
-                .object(total(g).merging([
+            "lanes": .array(shown.enumerated().map { lane, entry in
+                let (key, g) = entry
+                return .object(total(g).merging([
+                    "segments": segments.lanes[lane],
                     "kind": .string(key.kind),
                     "id": .string(key.id),
                     "name": .of(key.kind == "session" ? g.name : key.id),
@@ -228,7 +255,8 @@ struct StatsQuery {
                     "active": .array(g.active.map(JSON.int)),
                 ]) { a, _ in a })
             }),
-            "lanes_other": .object(["count": .int(others.count), "active": .array(otherActive.map(JSON.int))]),
+            "lanes_other": .object(["count": .int(others.count), "active": .array(otherActive.map(JSON.int)),
+                                    "segments": segments.other]),
             "top": .object([
                 "sessions": .array(sessions.prefix(Self.maxTop).map { id, g in
                     .object(total(g).merging(["id": .string(id), "name": .of(g.name), "project": .of(g.project.isEmpty ? nil : g.project)]) { a, _ in a })

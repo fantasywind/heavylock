@@ -17,10 +17,19 @@ struct Job {
     /// shorter jobs have no usable CPU or memory figures
     private static let minSampled = 5
 
+    static func result(_ exitCode: Int?) -> String {
+        switch exitCode {
+        case nil: return "unknown"
+        case 0: return "ok"
+        case 130, 143: return "interrupted"
+        default: return "failed"
+        }
+    }
+
     var key: String { ticket?.key ?? holder?.key ?? row?.key ?? "" }
     var started: Double? { ticket == nil ? holder?.since ?? row?.started : nil }
 
-    func json(_ context: QueryContext, commandLimit: Int = Job.listCommandLimit) -> JSON {
+    func json(_ context: QueryContext, commandLimit: Int = Job.listCommandLimit, classifier: Classifier? = nil) -> JSON {
         let queued = ticket != nil
         let running = holder != nil
         let pid = ticket?.pid ?? holder?.pid ?? row?.pid ?? 0
@@ -34,12 +43,7 @@ struct Job {
         } else if context.stoppedKeys.contains(key) {
             result = "stopped"
         } else {
-            switch exitCode {
-            case nil: result = "unknown"
-            case 0: result = "ok"
-            case 130, 143: result = "interrupted"
-            default: result = "failed"
-            }
+            result = Self.result(exitCode)
         }
 
         let wait: Int? = queued ? Query.whole(max(context.now - (ticket?.since ?? context.now), 0))
@@ -72,6 +76,8 @@ struct Job {
         let cut = holder == nil && ticket == nil && (row?.samples ?? 0) == 0 && (raw?.utf8.count ?? 0) >= Self.logCut
         let safe = raw.map { Redactor.redact($0.replacingOccurrences(of: "\n", with: " "), cut: cut) }
 
+        let kind = (classifier ?? Classifier(context.kindRules)).kind(raw ?? "", observed: row?.kindCpu)
+
         var stuck = false
         if running, context.config.stuckSecs > 0, let awake = Holder.text(context.state + "/awake/" + key) {
             let parts = awake.split(whereSeparator: \.isWhitespace)
@@ -103,6 +109,7 @@ struct Job {
             "key": .string(key),
             "pid": .int(pid),
             "state": .string(state),
+            "kind": .string(kind.rawValue),
             "result": .of(result),
             "exit_code": .of(exitCode),
             "stuck": .bool(stuck),

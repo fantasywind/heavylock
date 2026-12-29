@@ -72,7 +72,7 @@ struct HistorySummary {
         guard let from = bounds.first, let to = bounds.last, bounds.count == range.count + 1 else { throw QueryError.unreadable }
         let starts = Array(bounds.dropLast())
         let filter = try HistoryQuery.Filter(options, context)
-        let db = try ReadDB(context.databasePath)
+        let db = try ReadDB(context.databasePath, rules: context.kindRules)
         let rows = try db.rows(Self.sql(filter.clauses + ["started >= ?", "started < ?"]), filter.args + [from, to])
 
         let live = Set(filter.live), stopped = context.stoppedKeys

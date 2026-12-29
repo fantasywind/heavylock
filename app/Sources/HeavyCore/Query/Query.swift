@@ -49,6 +49,7 @@ public struct QueryContext {
     public var coreGroups: [String]
     /// whose hours and days `history --summary` counts by
     var calendar = Calendar.current
+    var kindRules: KindRules
     var state: String { config.state }
     var databasePath: String { state + "/stats.db" }
     /// jobs `heavy stop` was used on, one marker file per job key
@@ -60,6 +61,7 @@ public struct QueryContext {
                 project: @escaping (String) -> String = ProjectLabel.resolve, coreGroups: [String] = SystemRead.coreGroups) {
         self.config = config; self.now = now; self.version = version; self.memoryTotal = memoryTotal
         self.isAlive = isAlive
+        kindRules = KindRules.load(config)
         self.coreGroups = coreGroups
         var cache: [String: String] = [:]
         self.project = { cwd in
@@ -100,7 +102,7 @@ public enum Query {
         let allowed: [String: Set<String>] = [
             "stats": ["--range", "--bucket"],
             "history": ["--limit", "--cursor", "--from", "--to", "--search", "--project", "--session", "--result", "--min-run",
-                        "--min-wait", "--started-from", "--started-to", "--range"],
+                        "--min-wait", "--started-from", "--started-to", "--range", "--kind"],
             "show": [],
         ]
         guard let names = allowed[command] else { throw usage }

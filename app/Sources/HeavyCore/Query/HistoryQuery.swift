@@ -64,6 +64,13 @@ struct HistoryQuery {
                 if project.contains("•") { add(shown, values) }
                 else { add("(project = ? OR project LIKE ? ESCAPE '\\') AND " + shown, values + values) }
             }
+            if let text = options["--kind"] {
+                let kinds = text.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+                guard kinds.allSatisfy({ JobKind(rawValue: $0) != nil }) else {
+                    throw QueryError.usage("--kind takes " + JobKind.allCases.map(\.rawValue).joined(separator: ", "))
+                }
+                add("job_kind(cmd, kind_cpu) IN (\(kinds.map { _ in "?" }.joined(separator: ",")))", kinds)
+            }
             switch options["--session"] {
             case nil: break
             case "none": add("session_id = ''")
@@ -121,7 +128,7 @@ struct HistoryQuery {
             page.append("(started < ? OR (started = ? AND key < ?))")
             pageArgs += [started, started, parts[1]]
         }
-        let db = try ReadDB(context.databasePath)
+        let db = try ReadDB(context.databasePath, rules: context.kindRules)
         let rows = try db.rows("SELECT \(TaskRow.columns) FROM tasks WHERE \(Filter.whereClause(page)) ORDER BY started DESC, key DESC LIMIT ?",
                                pageArgs + [limit + 1]).compactMap(TaskRow.init)
         let matched = try db.rows("SELECT COUNT(*) FROM tasks WHERE \(Filter.whereClause(clauses))", args).first?.first as? Double ?? 0
@@ -132,7 +139,7 @@ struct HistoryQuery {
         let sampled = Dictionary((Query.snapshot(context)?.wip ?? []).map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         return .object([
             "schema": .int(Query.schema),
-            "jobs": .array(shown.map { Job(row: $0, holder: byKey[$0.key], sampled: sampled[$0.key]).json(context) }),
+            "jobs": .array(shown.map { Job(row: $0, holder: byKey[$0.key], sampled: sampled[$0.key]).json(context, classifier: db.classifier) }),
             "next_cursor": .of(next),
             "matched": .int(Int(matched)),
             "retention_days": .int(Self.retentionDays),
