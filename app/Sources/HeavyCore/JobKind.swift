@@ -353,14 +353,39 @@ public enum JobKind: String, CaseIterable {
 
 /// `kind <kind> <regex>` lines of the rules file (`include` and `exclude` there are the gate's).
 public struct KindRules {
-    private let rules: [(JobKind, NSRegularExpression)]
+    /// A pattern can take forever on some text (`(a+)+$`): each gets this many seconds of one query, then it is ignored.
+    static let budget = 0.5
+
+    private final class Rule {
+        let kind: JobKind
+        private let regex: NSRegularExpression
+        private var left = KindRules.budget
+
+        init(_ kind: JobKind, _ regex: NSRegularExpression) { self.kind = kind; self.regex = regex }
+
+        func matches(_ text: String, _ range: NSRange) -> Bool {
+            guard left > 0 else { return false }
+            let started = DispatchTime.now().uptimeNanoseconds
+            func spent() -> Double { Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9 }
+            var found = false
+            // with `reportProgress` the block is also called, without a result, while a match takes long
+            regex.enumerateMatches(in: text, options: .reportProgress, range: range) { result, _, stop in
+                found = result != nil
+                if found || spent() > left { stop.pointee = true }
+            }
+            left -= spent()
+            return found
+        }
+    }
+
+    private let rules: [Rule]
 
     public init(_ text: String) {
         rules = text.split(separator: "\n").compactMap { line in
             let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
             guard fields.count == 3, fields[0] == "kind", let kind = JobKind(rawValue: String(fields[1])),
                   let regex = try? NSRegularExpression(pattern: String(fields[2])) else { return nil }
-            return (kind, regex)
+            return Rule(kind, regex)
         }
     }
 
@@ -371,7 +396,7 @@ public struct KindRules {
     func match(_ command: String) -> JobKind? {
         guard !rules.isEmpty else { return nil }
         let range = NSRange(command.startIndex..., in: command)
-        return rules.first { $0.1.firstMatch(in: command, range: range) != nil }?.0
+        return rules.first { $0.matches(command, range) }?.kind
     }
 }
 

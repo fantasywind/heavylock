@@ -51,6 +51,15 @@ final class JobKindTests: XCTestCase {
         XCTAssertEqual(kind("pnpm test", rules: rules), .test)
     }
 
+    func testARuleThatTakesForeverIsGivenUp() {
+        let classifier = Classifier(KindRules("kind e2e (a+)+$\nkind lint (\nkind build ^bash a"))
+        let started = Date()
+        for i in 0..<20 {
+            XCTAssertEqual(classifier.kind("bash " + String(repeating: "a", count: 60) + "!\(i)", observed: nil), .build)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), KindRules.budget * 6)
+    }
+
     func testPrograms() {
         func process(_ argv: String...) -> String? { JobKind.process(argv).map { "\($0.kind.rawValue)\($0.strong ? "" : "?")" } }
         XCTAssertEqual(process("node", "/w/node_modules/.bin/tsc", "--noEmit"), "typecheck")
