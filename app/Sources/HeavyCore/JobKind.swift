@@ -1,0 +1,394 @@
+// What a job is doing: a test run, a build, a lint pass ... told by its command line and, for scripts and other
+// commands that do not say, by the programs the sampler saw running under it. Only the kind is kept, never the
+// arguments of those programs.
+// SPDX-License-Identifier: MIT
+import Foundation
+
+public enum JobKind: String, CaseIterable {
+    case test, e2e, typecheck, lint, build, install, script, other
+
+    /// Which kind stands for a command that does several things.
+    private static let priority: [JobKind] = [.e2e, .test, .build, .typecheck, .lint, .install]
+    /// commands can be whole programs: the start says what runs
+    private static let readLimit = 2000
+
+    // MARK: Command line
+
+    /// What the text of a command tells.
+    struct Reading: Equatable {
+        /// named by the command itself: nothing seen while it ran changes it
+        var explicit: JobKind?
+        /// a guess (a file name, a bare `make`, several things at once): what was seen running wins over it
+        var hint: JobKind?
+        /// a script or a package script, when nothing else tells more
+        var isScript = false
+    }
+
+    private static let shells: Set<String> = ["bash", "sh", "zsh", "dash", "ksh", "fish"]
+    private static let launchers: Set<String> = ["npx", "bunx", "env", "time", "nice", "caffeinate", "command", "exec", "nohup",
+                                                 "xcrun", "sudo", "arch", "stdbuf", "heavy", "then", "do", "else", "!", "{"]
+    /// parts that only prepare the real command, or print
+    private static let preparations: Set<String> = ["cd", "export", "set", "source", ".", "true", "echo", "printf", "sleep", "mkdir",
+                                                    "pwd", "wait", "trap", "for", "while", "if", "fi", "done", "}", "exit", "ulimit", "umask"]
+    private static let valueFlags: Set<String> = ["--filter", "-F", "-C", "--dir", "--cwd", "--prefix", "--workspace", "-w"]
+    private static let scriptSuffixes = [".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".rb", ".pl", ".swift"]
+
+    private static func base(_ word: Substring) -> String {
+        word.lastIndex(of: "/").map { String(word[word.index(after: $0)...]) } ?? String(word)
+    }
+
+    private static func isAssignment(_ word: Substring) -> Bool {
+        guard let equals = word.firstIndex(of: "="), equals != word.startIndex, let first = word.first,
+              first.isLetter || first == "_" else { return false }
+        return word[..<equals].allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+    }
+
+    /// The parts of a command line: what `&&`, `;`, `|` and new lines separate. Quoting is lost, so this is a best effort.
+    private static func parts(_ command: String) -> [[Substring]] {
+        command.prefix(readLimit).split(omittingEmptySubsequences: true) { $0 == "&" || $0 == ";" || $0 == "|" || $0.isNewline }
+            .map { part in
+                part.split { $0 == " " || $0 == "\t" }.compactMap { word -> Substring? in
+                    var out = word
+                    while let c = out.first, c == "\"" || c == "'" || c == "(" { out = out.dropFirst() }
+                    while let c = out.last, c == "\"" || c == "'" || c == ")" { out = out.dropLast() }
+                    return out.isEmpty ? nil : out
+                }
+            }
+            .filter { !$0.isEmpty }
+    }
+
+    /// The kind a script name or file name suggests.
+    static func named(_ name: String) -> JobKind? {
+        let words = Set(name.lowercased().split { !($0.isLetter || $0.isNumber) }.map(String.init))
+        func has(_ any: String...) -> Bool { any.contains(where: words.contains) }
+        if has("e2e", "playwright", "cypress") { return .e2e }
+        if has("test", "tests", "spec", "jest", "vitest", "pytest", "uat") { return .test }
+        if has("typecheck", "tsc") || (words.contains("type") && words.contains("check")) { return .typecheck }
+        if has("lint", "eslint", "format", "prettier") { return .lint }
+        if has("build", "compile") { return .build }
+        if has("install") { return .install }
+        return nil
+    }
+
+    /// What the program `tool` does with `arguments`, when the two say so.
+    private static func program(_ tool: String, _ arguments: ArraySlice<Substring>) -> Reading {
+        func explicit(_ kind: JobKind) -> Reading { Reading(explicit: kind) }
+        func has(_ any: String...) -> Bool { arguments.contains { any.contains(String($0)) } }
+        let words = arguments.filter { !$0.hasPrefix("-") }.map(String.init)
+        let first = words.first ?? ""
+        switch tool {
+        case "jest", "vitest", "pytest", "py.test", "mocha", "ava", "rspec", "phpunit", "tox", "nose2", "ctest", "xctest", "unittest", "swift-test":
+            return explicit(.test)
+        case "playwright": return explicit(first == "install" || first == "install-deps" ? .install : .e2e)
+        case "cypress": return explicit(first == "install" ? .install : .e2e)
+        case "wdio", "detox", "maestro": return explicit(.e2e)
+        case "tsc", "tsgo", "vue-tsc", "svelte-check", "mypy", "pyright": return explicit(.typecheck)
+        case "eslint", "eslint_d", "prettier", "oxlint", "biome", "ruff", "stylelint", "swiftlint", "swiftformat", "shellcheck", "rubocop",
+             "golangci-lint", "ktlint", "commitlint":
+            return explicit(.lint)
+        case "webpack", "rollup", "tsup", "rsbuild", "rspack", "swift-build": return explicit(.build)
+        case "rustc", "swiftc", "swift-frontend", "clang", "clang++", "gcc", "g++", "javac", "ld", "esbuild", "swc", "cmake", "ninja":
+            return Reading(hint: .build)
+        case "vite", "next", "nuxt", "astro", "remix":
+            return first == "build" ? explicit(.build) : first == "lint" ? explicit(.lint) : Reading()
+        case "xcodebuild":
+            if has("test", "test-without-building") { return explicit(.test) }
+            return has("-list", "-version", "-showBuildSettings", "-showsdks") ? Reading() : explicit(.build)
+        case "swift":
+            switch first {
+            case "test": return explicit(.test)
+            case "build", "run": return explicit(.build)
+            case "package": return has("resolve", "update") ? explicit(.install) : Reading()
+            default: return first.hasSuffix(".swift") ? Reading(hint: named(first), isScript: true) : Reading()
+            }
+        case "cargo":
+            switch first {
+            case "test", "nextest", "bench": return explicit(.test)
+            case "build", "b", "doc": return explicit(.build)
+            case "check": return explicit(.typecheck)
+            case "clippy", "fmt": return explicit(.lint)
+            case "install", "fetch": return explicit(.install)
+            default: return Reading()
+            }
+        case "go":
+            switch first {
+            case "test": return explicit(.test)
+            case "build": return explicit(.build)
+            case "vet", "fmt": return explicit(.lint)
+            case "mod", "install", "get": return explicit(.install)
+            default: return Reading()
+            }
+        case "deno":
+            switch first {
+            case "test": return explicit(.test)
+            case "lint", "fmt": return explicit(.lint)
+            case "check": return explicit(.typecheck)
+            default: return Reading(isScript: true)
+            }
+        case "docker", "podman": return words.prefix(3).contains("build") ? explicit(.build) : Reading()
+        case "pip", "pip3", "pipenv", "poetry", "brew", "pod", "gem", "bundle", "apt", "apt-get", "composer", "uv":
+            return words.prefix(2).contains { ["install", "sync", "add"].contains($0) } ? explicit(.install) : Reading()
+        case "make", "gmake", "gradle", "gradlew", "mvn", "mvnw", "bazel", "just":
+            if let kind = words.compactMap({ named($0) }).min(by: { rank($0) < rank($1) }) { return explicit(kind) }
+            return Reading(hint: .build)
+        case "nx", "turbo":
+            var targets = words
+            for (i, word) in arguments.enumerated() where word.hasPrefix("--target") {
+                targets.append(word.contains("=") ? String(word.drop { $0 != "=" }.dropFirst())
+                               : arguments.dropFirst(i + 1).first.map(String.init) ?? "")
+            }
+            if let kind = targets.compactMap({ named($0) }).min(by: { rank($0) < rank($1) }) { return explicit(kind) }
+            return Reading(isScript: true)
+        default: return Reading()
+        }
+    }
+
+    private static func rank(_ kind: JobKind) -> Int { priority.firstIndex(of: kind) ?? priority.count }
+
+    private static func packageCommand(_ tool: String, _ arguments: ArraySlice<Substring>) -> Reading {
+        var rest = arguments
+        var recursiveTarget = false
+        while let flag = rest.first, flag.hasPrefix("-") {
+            if flag == "-r" || flag == "--recursive" { recursiveTarget = true }
+            rest = rest.dropFirst(valueFlags.contains(String(flag)) ? 2 : 1)
+        }
+        guard let sub = rest.first.map(String.init) else {
+            // bare `yarn` installs
+            return tool == "yarn" && !recursiveTarget ? Reading(explicit: .install) : Reading()
+        }
+        let after = rest.dropFirst()
+        switch sub {
+        case "install", "i", "ci", "add", "update", "up", "rebuild", "dedupe", "remove": return Reading(explicit: .install)
+        case "exec", "dlx", "x": return reading(part: Array(after.drop { $0.hasPrefix("-") }))
+        case "run", "run-script":
+            return packageCommand(tool, after)
+        case "test", "t": return Reading(explicit: named(arguments.joined(separator: " ")) == .e2e ? .e2e : .test)
+        default:
+            if let kind = named(sub) { return Reading(explicit: kind) }
+            // a package's own tool run without `exec`
+            let direct = program(sub, after)
+            return direct == Reading() ? Reading(isScript: true) : direct
+        }
+    }
+
+    /// `node …/node_modules/.bin/tsc`, `node …/node_modules/jest/bin/jest.js`: the tool is the file or its package.
+    private static func javaScript(_ arguments: ArraySlice<Substring>) -> Reading {
+        if arguments.contains("--test") { return Reading(explicit: .test) }
+        var rest = arguments
+        while let flag = rest.first, flag.hasPrefix("-") {
+            if flag == "-e" || flag == "-p" || flag == "--eval" || flag == "--print" { return Reading(isScript: true) }
+            rest = rest.dropFirst(["-r", "--require", "--import", "--loader"].contains(String(flag)) ? 2 : 1)
+        }
+        guard let file = rest.first else { return Reading() }
+        var name = base(file)
+        for suffix in [".js", ".mjs", ".cjs", ".ts"] where name.hasSuffix(suffix) { name = String(name.dropLast(suffix.count)); break }
+        if let modules = file.range(of: "node_modules/", options: .backwards) {
+            let path = file[modules.upperBound...].split(separator: "/")
+            var package = path.first.map(String.init) ?? ""
+            if package == ".bin" || package == ".pnpm" { package = name }
+            if package == "typescript" { package = name }
+            if package.hasPrefix("@"), path.count > 1 { package = String(path[1]) }
+            for tool in [name, package] {
+                let found = ["npm", "pnpm", "yarn"].contains(tool) ? packageCommand(tool, rest.dropFirst()) : program(tool, rest.dropFirst())
+                if found.explicit != nil || found.hint != nil { return found }
+            }
+            return Reading(isScript: true)
+        }
+        if ["npm", "npm-cli", "pnpm", "yarn"].contains(name) { return packageCommand(name == "npm-cli" ? "npm" : name, rest.dropFirst()) }
+        return Reading(hint: named(base(file)), isScript: true)
+    }
+
+    private static func python(_ arguments: ArraySlice<Substring>) -> Reading {
+        var rest = arguments
+        while let flag = rest.first, flag.hasPrefix("-") {
+            if flag == "-c" || flag == "-" { return Reading(isScript: true) }
+            if flag == "-m" {
+                let module = rest.dropFirst()
+                guard let name = module.first else { return Reading(isScript: true) }
+                let found = program(String(name), module.dropFirst())
+                return found == Reading() ? Reading(isScript: true) : found
+            }
+            rest = rest.dropFirst()
+        }
+        guard let file = rest.first else { return Reading(isScript: true) }
+        if base(file) == "manage.py" && rest.dropFirst().first == "test" { return Reading(explicit: .test) }
+        return Reading(hint: named(base(file)), isScript: true)
+    }
+
+    /// One part of a command line.
+    private static func reading(part words: [Substring]) -> Reading {
+        var rest = words[...]
+        var inShell = false
+        while let word = rest.first {
+            if isAssignment(word) { rest = rest.dropFirst(); continue }
+            let tool = base(word)
+            if tool == "fnm" && rest.dropFirst().first == "exec" {
+                rest = rest.dropFirst(2).drop { $0.hasPrefix("-") }
+            } else if tool == "timeout" || tool == "gtimeout" {
+                rest = rest.dropFirst().drop { $0.hasPrefix("-") }.dropFirst()
+            } else if launchers.contains(tool) {
+                rest = rest.dropFirst().drop { $0.hasPrefix("-") }
+            } else if (tool == "uv" || tool == "poetry" || tool == "bundle") && (rest.dropFirst().first == "run" || rest.dropFirst().first == "exec") {
+                rest = rest.dropFirst(2).drop { $0.hasPrefix("-") }
+            } else if shells.contains(tool) {
+                inShell = true
+                var arguments = rest.dropFirst()
+                var script = false
+                while let flag = arguments.first, flag.hasPrefix("-") {
+                    if !flag.hasPrefix("--") && flag.hasSuffix("c") { script = true }
+                    arguments = arguments.dropFirst()
+                }
+                if !script {
+                    guard let file = arguments.first else { return Reading(isScript: true) }
+                    return Reading(hint: named(base(file)), isScript: true)
+                }
+                rest = arguments
+            } else {
+                break
+            }
+        }
+        guard let word = rest.first else { return Reading(isScript: inShell) }
+        var tool = base(word)
+        let arguments = rest.dropFirst()
+        var out: Reading
+        if ["npm", "pnpm", "yarn", "bun"].contains(tool) {
+            out = tool == "bun" && arguments.first == "test" ? Reading(explicit: .test) : packageCommand(tool, arguments)
+        } else if tool == "node" || tool == "tsx" || tool == "ts-node" {
+            out = javaScript(arguments)
+        } else if tool.lowercased().hasPrefix("python") {
+            out = python(arguments)
+        } else {
+            if tool.hasSuffix(".js") { tool = String(tool.dropLast(3)) }
+            out = program(tool, arguments)
+            if out == Reading() {
+                if preparations.contains(tool) {
+                    out = Reading()
+                } else if tool == "ruby" || tool == "perl" || scriptSuffixes.contains(where: tool.hasSuffix) {
+                    let file = scriptSuffixes.contains(where: tool.hasSuffix) ? tool : arguments.first { !$0.hasPrefix("-") }.map(base) ?? ""
+                    out = Reading(hint: named(file), isScript: true)
+                }
+            }
+        }
+        if inShell && out.explicit == nil && out.hint == nil { out.isScript = true }
+        return out
+    }
+
+    static func read(_ command: String) -> Reading {
+        var explicit: [JobKind] = [], hints: [JobKind] = []
+        var script = false
+        let all = parts(command)
+        for words in all {
+            let r = reading(part: words)
+            if let kind = r.explicit { explicit.append(kind) }
+            if let kind = r.hint { hints.append(kind) }
+            script = script || r.isScript
+            // what follows the code of `python -c` is that code, not commands
+            if r.isScript, words.contains("-c") || words.contains("-e"),
+               let tool = words.first(where: { !isAssignment($0) }).map(base), tool == "node" || tool.lowercased().hasPrefix("python") { break }
+        }
+        func best(_ kinds: [JobKind]) -> JobKind? { kinds.min { rank($0) < rank($1) } }
+        if Set(explicit).count > 1 { return Reading(hint: best(explicit), isScript: script) }
+        return Reading(explicit: explicit.first, hint: best(hints), isScript: script)
+    }
+
+    // MARK: A process
+
+    /// What a running program says about the job, `strong` when it says what everything it starts is for. Package
+    /// managers only count when they install, shells and unknown programs not at all.
+    static func process(_ argv: [String]) -> (kind: JobKind, strong: Bool)? {
+        guard let first = argv.first else { return nil }
+        // vitest renames its processes to "node (vitest 1)"
+        if first.contains("(vitest") { return (.test, true) }
+        let words = argv.prefix(64).map { Substring($0.prefix(512)) }
+        let tool = base(words[0])
+        if shells.contains(tool) || tool.hasPrefix("-") { return nil }
+        let arguments = words.dropFirst()
+        let found: Reading
+        if tool == "node" || tool == "bun" || tool == "tsx" || tool == "ts-node" {
+            found = tool == "bun" && arguments.first == "test" ? Reading(explicit: .test) : javaScript(arguments)
+        } else if tool.lowercased().hasPrefix("python") {
+            found = python(arguments)
+        } else if ["npm", "pnpm", "yarn"].contains(tool) {
+            found = packageCommand(tool, arguments)
+        } else {
+            found = program(tool, arguments)
+        }
+        // a package script says nothing by its name here: what it starts does
+        let manager = ["npm", "pnpm", "yarn"].contains(tool)
+            || arguments.first.map { ["npm", "npm-cli.js", "pnpm", "pnpm.cjs", "pnpm.js", "yarn", "yarn.js"].contains(base($0)) } == true
+        if manager { return found.explicit == .install ? (.install, true) : nil }
+        if ["make", "gmake", "nx", "turbo", "just"].contains(tool) { return found.explicit != nil || found.hint != nil ? (.build, false) : nil }
+        if let kind = found.explicit { return (kind, true) }
+        // compilers: test runs and type checks start them too
+        if let kind = found.hint, !found.isScript { return (kind, false) }
+        return nil
+    }
+
+    // MARK: Both together
+
+    /// CPU seconds seen per kind, as `tasks.kind_cpu` holds them: "build:1.5,test:20".
+    static func decode(_ text: String?) -> [JobKind: Double] {
+        var out: [JobKind: Double] = [:]
+        for pair in (text ?? "").split(separator: ",") {
+            let sides = pair.split(separator: ":")
+            if sides.count == 2, let kind = JobKind(rawValue: String(sides[0])), let seconds = Double(sides[1]) { out[kind] = seconds }
+        }
+        return out
+    }
+
+    static func encode(_ seconds: [JobKind: Double]) -> String {
+        seconds.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\($0.key.rawValue):\((($0.value * 100).rounded()) / 100)" }
+            .joined(separator: ",")
+    }
+
+    /// less CPU time than this is a passing helper, not what the job is for
+    private static let minObserved = 0.2
+
+    static func observed(_ text: String?) -> JobKind? {
+        guard let text, !text.isEmpty else { return nil }
+        return decode(text).filter { $0.value >= minObserved }
+            .min { $0.value != $1.value ? $0.value > $1.value : rank($0.key) < rank($1.key) }?.key
+    }
+}
+
+/// `kind <kind> <regex>` lines of the rules file (`include` and `exclude` there are the gate's).
+public struct KindRules {
+    private let rules: [(JobKind, NSRegularExpression)]
+
+    public init(_ text: String) {
+        rules = text.split(separator: "\n").compactMap { line in
+            let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard fields.count == 3, fields[0] == "kind", let kind = JobKind(rawValue: String(fields[1])),
+                  let regex = try? NSRegularExpression(pattern: String(fields[2])) else { return nil }
+            return (kind, regex)
+        }
+    }
+
+    public static func load(_ config: HeavyConfig) -> KindRules {
+        KindRules((try? String(contentsOfFile: config.values["RULES"] ?? home + "/.config/heavylock/rules", encoding: .utf8)) ?? "")
+    }
+
+    func match(_ command: String) -> JobKind? {
+        guard !rules.isEmpty else { return nil }
+        let range = NSRange(command.startIndex..., in: command)
+        return rules.first { $0.1.firstMatch(in: command, range: range) != nil }?.0
+    }
+}
+
+/// The kind of each job of one query. Commands repeat, so each is read once.
+final class Classifier {
+    private let rules: KindRules
+    private var memo: [String: (rule: JobKind?, reading: JobKind.Reading)] = [:]
+
+    init(_ rules: KindRules) { self.rules = rules }
+
+    func kind(_ command: String, observed: String?) -> JobKind {
+        let known = memo[command] ?? {
+            let value = (rule: rules.match(command), reading: JobKind.read(command))
+            memo[command] = value
+            return value
+        }()
+        return known.rule ?? known.reading.explicit ?? JobKind.observed(observed) ?? known.reading.hint
+            ?? (known.reading.isScript ? .script : .other)
+    }
+}

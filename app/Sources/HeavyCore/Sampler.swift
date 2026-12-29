@@ -119,7 +119,7 @@ func fileInfo(_ path: String) -> (size: Int, inode: UInt64, mtime: Double)? {
 
 // MARK: - Sampling
 
-struct ProcRow { let ppid: Int32; let start: UInt64; let cpuNs: Double; let rss: Double }
+struct ProcRow { let ppid: Int32; let start: UInt64; let cpuNs: Double; let rss: Double; var name: UInt64 = 0 }
 
 struct Entry {
     let pid: Int
@@ -158,6 +158,10 @@ public final class Sampler {
     private var coresBusy: [Double]?
     private var cwdCache: [Int32: String] = [:]
     private var argsCache: [Int32: String] = [:]
+    private var argsBuffer: [UInt8] = []
+    private var kindCache: [Int32: (start: UInt64, name: UInt64, kind: (kind: JobKind, strong: Bool)?)] = [:]
+    /// CPU seconds per job and kind, not yet written
+    private var kindSeconds: [String: [JobKind: Double]] = [:]
 
     // per-second data, in memory
     private var machineRing: [[Double]] = []          // ts, busy, free, queue; last 30 minutes
@@ -211,7 +215,9 @@ public final class Sampler {
             guard pid > 0, proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size else { return false }
             out[pid] = ProcRow(ppid: Int32(info.pbsd.pbi_ppid), start: info.pbsd.pbi_start_tvsec,
                                cpuNs: Double(info.ptinfo.pti_total_user + info.ptinfo.pti_total_system) * nsPerTick,
-                               rss: Double(info.ptinfo.pti_resident_size) / 1024)
+                               rss: Double(info.ptinfo.pti_resident_size) / 1024,
+                               // tells an `exec` apart, which keeps pid and start time
+                               name: withUnsafeBytes(of: &info.pbsd.pbi_comm) { $0.load(as: UInt64.self) })
             return true
         }
         var stack = trees, walked = Set<Int32>()
@@ -288,13 +294,13 @@ public final class Sampler {
         return Redactor.redact(arguments: Array(rest))
     }
 
-    /// the command of a queued heavy, redacted while its arguments are still apart
-    private func queuedCommand(_ pid: Int32) -> String {
-        if let a = argsCache[pid] { return a }
+    /// the arguments of a process of the current user
+    private func arguments(_ pid: Int32) -> [String]? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-        var size = 256 * 1024
-        var buf = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size > 4 else { return "" }
+        if argsBuffer.isEmpty { argsBuffer = [UInt8](repeating: 0, count: 256 * 1024) }
+        var size = argsBuffer.count
+        guard sysctl(&mib, 3, &argsBuffer, &size, nil, 0) == 0, size > 4 else { return nil }
+        let buf = argsBuffer
         let argc = buf.withUnsafeBytes { $0.load(as: Int32.self) }
         var i = 4
         while i < size && buf[i] != 0 { i += 1 }
@@ -306,9 +312,61 @@ public final class Sampler {
             parts.append(String(decoding: buf[s..<i], as: UTF8.self))
             i += 1
         }
+        return parts
+    }
+
+    /// the command of a queued heavy, redacted while its arguments are still apart
+    private func queuedCommand(_ pid: Int32) -> String {
+        if let a = argsCache[pid] { return a }
+        guard let parts = arguments(pid) else { return "" }
         let shown = Self.command(of: parts)
         argsCache[pid] = shown
         return shown
+    }
+
+    // MARK: What the jobs run
+
+    /// The CPU seconds since the last sample, added to each job under the kind of the program that used them. A test
+    /// runner or a type checker speaks for everything it starts; a compiler only while nothing above it says more.
+    private func addKinds(_ holders: [(key: String, pid: Int32)], _ procs: [Int32: ProcRow], _ children: [Int32: [Int32]],
+                          _ cpuSeconds: [Int32: Double]) {
+        for (key, root) in holders {
+            var stack: [(pid: Int32, strong: JobKind?, weak: JobKind?)] = [(root, nil, nil)]
+            var seen = Set<Int32>()
+            while let (pid, above, weakAbove) = stack.popLast() {
+                guard seen.insert(pid).inserted, let p = procs[pid] else { continue }
+                var strong = above, weak = weakAbove
+                if strong == nil && pid != root, let own = kind(pid, p) {
+                    if own.strong { strong = own.kind } else { weak = own.kind }
+                }
+                if let kind = strong ?? weak, let seconds = cpuSeconds[pid], seconds > 0 {
+                    kindSeconds[key, default: [:]][kind, default: 0] += seconds
+                }
+                for child in children[pid] ?? [] { stack.append((child, strong, weak)) }
+            }
+        }
+    }
+
+    /// Read once per program: arguments are only looked at here and nothing of them is kept but the kind.
+    private func kind(_ pid: Int32, _ p: ProcRow) -> (kind: JobKind, strong: Bool)? {
+        if let known = kindCache[pid], known.start == p.start, known.name == p.name { return known.kind }
+        let kind = arguments(pid).flatMap(JobKind.process)
+        kindCache[pid] = (p.start, p.name, kind)
+        return kind
+    }
+
+    /// Add what was seen to the jobs that have a row by now; a short job gets its row from the log in the same write.
+    private func storeKinds(_ db: DB, live: Set<String>) {
+        for (key, seconds) in kindSeconds {
+            guard let row = db.rows("SELECT kind_cpu FROM tasks WHERE key=?", [key]).first else {
+                if !live.contains(key) { kindSeconds[key] = nil }
+                continue
+            }
+            var total = JobKind.decode(row[0] as? String)
+            for (kind, more) in seconds { total[kind, default: 0] += more }
+            db.run("UPDATE tasks SET kind_cpu=? WHERE key=?", [JobKind.encode(total), key])
+            kindSeconds[key] = nil
+        }
     }
 
     /// Reload the config file when it changes.
@@ -331,6 +389,7 @@ public final class Sampler {
     /// Forget the previous sample, for when sampling resumes after another process took over.
     public func resetBaseline() {
         prevCpu = [:]; prevWall = 0; prevHost = []; busyEMA = nil; coresBusy = nil
+        kindSeconds = [:]
         acc = [:]; machineAcc = (0, 0); pressureMax = 0
     }
 
@@ -385,11 +444,15 @@ public final class Sampler {
         let procs = Self.processes(trees: holders.map(\.pid), alone: tickets.map(\.pid), nsPerTick: nsPerTick)
         let dt = prevWall > 0 ? now - prevWall : 0
         var cpuPct: [Int32: Double] = [:]
+        // what each process used since the last sample; a new one brings all it has used
+        var cpuSeconds: [Int32: Double] = [:]
         for (pid, p) in procs {
             guard dt > 0 else { continue }
             if let prev = prevCpu[pid], prev.start == p.start {
                 cpuPct[pid] = max(0, (p.cpuNs - prev.ns) / 1e9 / dt * 100)
+                cpuSeconds[pid] = max(0, (p.cpuNs - prev.ns) / 1e9)
             } else {
+                cpuSeconds[pid] = p.cpuNs / 1e9
                 // process new since the last sample: estimate from its lifetime average
                 cpuPct[pid] = p.cpuNs / 1e9 / max(now - Double(p.start), 1) * 100
             }
@@ -432,6 +495,10 @@ public final class Sampler {
         let alive = Set(procs.keys)
         cwdCache = cwdCache.filter { alive.contains($0.key) }
         argsCache = argsCache.filter { alive.contains($0.key) }
+        kindCache = kindCache.filter { alive.contains($0.key) }
+        if persists && dt > 0 {
+            addKinds(wip.map { ($0.key, Int32($0.pid)) }, procs, children, cpuSeconds)
+        }
         if projectCache.count > 500 { projectCache = [:] }
 
         // per-second data (the first sample has no CPU delta yet, so it is skipped)
@@ -456,6 +523,7 @@ public final class Sampler {
             } else if let db {
                 lastPersist = now
                 acc = [:]
+                kindSeconds = [:]
                 machineAcc = (0, 0)
                 pressureMax = 0
                 refreshIfDue(db, now, liveKeys: wip.map(\.key))
@@ -522,6 +590,7 @@ public final class Sampler {
         machineAcc = (0, 0)
         pressureMax = 0
         importLog(db, live: jobs)
+        if schemaReady { storeKinds(db, live: live) }
         cleanup(db, now)
         db.exec("COMMIT")
         refreshIfDue(db, now, liveKeys: Array(live))

@@ -78,8 +78,10 @@ enum JobStore {
     }
 
     private static func migrate(_ db: DB) -> Bool {
-        if (db.meta("schema").flatMap { Int($0) } ?? 1) >= schema { return true }
         let have = Set(db.rows("PRAGMA table_info(tasks)").compactMap { $0[1] as? String })
+        // added without a new schema number: whoever reads or writes version 2 names its columns
+        if !have.contains("kind_cpu") && !db.exec("ALTER TABLE tasks ADD COLUMN kind_cpu TEXT") { return false }
+        if (db.meta("schema").flatMap { Int($0) } ?? 1) >= schema { return true }
         let added = [("queued_at", "REAL"), ("run", "INTEGER"), ("rc", "INTEGER"), ("session_id", "TEXT"), ("session_name", "TEXT")]
         for (name, type) in added where !have.contains(name) {
             guard db.exec("ALTER TABLE tasks ADD COLUMN \(name) \(type)") else { return false }
