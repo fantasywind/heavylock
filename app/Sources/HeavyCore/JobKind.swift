@@ -162,6 +162,7 @@ public enum JobKind: String, CaseIterable {
         case "exec", "dlx", "x": return reading(part: Array(after.drop { $0.hasPrefix("-") }))
         case "run", "run-script":
             return packageCommand(tool, after)
+        case "workspace" where tool == "yarn" && after.count > 1: return packageCommand(tool, after.dropFirst())
         case "test", "t": return Reading(explicit: named(arguments.joined(separator: " ")) == .e2e ? .e2e : .test)
         default:
             if let kind = named(sub) { return Reading(explicit: kind) }
@@ -215,6 +216,20 @@ public enum JobKind: String, CaseIterable {
         return Reading(hint: named(base(file)), isScript: true)
     }
 
+    /// flags of a launcher that take the next word
+    private static let launcherValueFlags: [String: Set<String>] = [
+        "nice": ["-n"], "env": ["-u", "-C"], "sudo": ["-u", "-g"], "timeout": ["-k", "-s"], "gtimeout": ["-k", "-s"],
+        "caffeinate": ["-t", "-w"], "xcrun": ["--sdk", "-sdk", "--toolchain"], "npx": ["-p", "--package"], "time": ["-o"],
+    ]
+
+    private static func afterFlags(_ tool: String, _ words: ArraySlice<Substring>) -> ArraySlice<Substring> {
+        var rest = words
+        while let flag = rest.first, flag.hasPrefix("-") {
+            rest = rest.dropFirst(launcherValueFlags[tool]?.contains(String(flag)) == true ? 2 : 1)
+        }
+        return rest
+    }
+
     /// One part of a command line.
     private static func reading(part words: [Substring]) -> Reading {
         var rest = words[...]
@@ -225,9 +240,9 @@ public enum JobKind: String, CaseIterable {
             if tool == "fnm" && rest.dropFirst().first == "exec" {
                 rest = rest.dropFirst(2).drop { $0.hasPrefix("-") }
             } else if tool == "timeout" || tool == "gtimeout" {
-                rest = rest.dropFirst().drop { $0.hasPrefix("-") }.dropFirst()
+                rest = afterFlags(tool, rest.dropFirst()).dropFirst()
             } else if launchers.contains(tool) {
-                rest = rest.dropFirst().drop { $0.hasPrefix("-") }
+                rest = afterFlags(tool, rest.dropFirst())
             } else if (tool == "uv" || tool == "poetry" || tool == "bundle") && (rest.dropFirst().first == "run" || rest.dropFirst().first == "exec") {
                 rest = rest.dropFirst(2).drop { $0.hasPrefix("-") }
             } else if shells.contains(tool) {

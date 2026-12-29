@@ -21,6 +21,8 @@ final class JobKindTests: XCTestCase {
             ("xcodebuild -scheme Sample", .build), ("cargo check", .typecheck), ("cargo clippy", .lint), ("go test ./...", .test),
             ("make", .build), ("make lint", .lint), ("docker build -t sample .", .build), ("turbo run test", .test),
             ("pnpm install && pnpm build && pnpm test", .test),
+            ("nice -n 10 pnpm build", .build), ("env -u CI pnpm test", .test), ("timeout -k 5 600 pnpm test", .test),
+            ("yarn workspace web test", .test), ("yarn workspace web add left-pad", .install),
             ("bash deploy.sh", .script), ("bash -c for f in *; do convert $f; done", .script), ("./tools/report.py", .script),
             ("python3 -c \"import x; test(x)\"", .script), ("node scripts/seed.js", .script), ("pnpm seed", .script),
             ("bash run-tests.sh", .test), ("zsh /tmp/sample/build-app.sh", .build),
