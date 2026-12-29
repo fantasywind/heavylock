@@ -24,6 +24,7 @@ public enum JobKind: String, CaseIterable {
         var isScript = false
     }
 
+    private static let packageManagers: Set<String> = ["npm", "pnpm", "yarn", "bun"]
     private static let shells: Set<String> = ["bash", "sh", "zsh", "dash", "ksh", "fish"]
     private static let launchers: Set<String> = ["npx", "bunx", "env", "time", "nice", "caffeinate", "command", "exec", "nohup",
                                                  "xcrun", "sudo", "arch", "stdbuf", "heavy", "then", "do", "else", "!", "{"]
@@ -34,40 +35,83 @@ public enum JobKind: String, CaseIterable {
     private static let scriptSuffixes = [".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".rb", ".pl", ".swift"]
 
     private static func base(_ word: Substring) -> String {
-        word.lastIndex(of: "/").map { String(word[word.index(after: $0)...]) } ?? String(word)
+        word.utf8.lastIndex(of: UInt8(ascii: "/")).map { String(word[word.utf8.index(after: $0)...]) } ?? String(word)
     }
 
     private static func isAssignment(_ word: Substring) -> Bool {
-        guard let equals = word.firstIndex(of: "="), equals != word.startIndex, let first = word.first,
+        guard let equals = word.utf8.firstIndex(of: UInt8(ascii: "=")), equals != word.startIndex, let first = word.first,
               first.isLetter || first == "_" else { return false }
         return word[..<equals].allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
     }
 
     /// The parts of a command line: what `&&`, `;`, `|` and new lines separate. Quoting is lost, so this is a best effort.
+    /// Goes by bytes: a long range reads tens of thousands of commands, and characters cost several times as much.
     private static func parts(_ command: String) -> [[Substring]] {
-        command.prefix(readLimit).split(omittingEmptySubsequences: true) { $0 == "&" || $0 == ";" || $0 == "|" || $0.isNewline }
-            .map { part in
-                part.split { $0 == " " || $0 == "\t" }.compactMap { word -> Substring? in
-                    var out = word
-                    while let c = out.first, c == "\"" || c == "'" || c == "(" { out = out.dropFirst() }
-                    while let c = out.last, c == "\"" || c == "'" || c == ")" { out = out.dropLast() }
-                    return out.isEmpty ? nil : out
-                }
+        let text = command.utf8.count > readLimit ? command.prefix(readLimit) : command[...]
+        var out: [[Substring]] = [], words: [Substring] = []
+        var start: String.Index?
+        func word(to end: String.Index) {
+            guard let from = start else { return }
+            start = nil
+            var bytes = text.utf8[from..<end]
+            while let c = bytes.first, c == 0x22 || c == 0x27 || c == 0x28 { bytes = bytes.dropFirst() }   // " ' (
+            while let c = bytes.last, c == 0x22 || c == 0x27 || c == 0x29 { bytes = bytes.dropLast() }     // " ' )
+            if !bytes.isEmpty { words.append(Substring(bytes)) }
+        }
+        var i = text.startIndex
+        for byte in text.utf8 {
+            switch byte {
+            case 0x20, 0x09: word(to: i)
+            case 0x26, 0x3B, 0x7C, 0x0A...0x0D:   // & ; | and new lines
+                word(to: i)
+                if !words.isEmpty { out.append(words); words = [] }
+            default: if start == nil { start = i }
             }
-            .filter { !$0.isEmpty }
+            i = text.utf8.index(after: i)
+        }
+        word(to: text.endIndex)
+        if !words.isEmpty { out.append(words) }
+        return out
+    }
+
+    private static let meanings: [String: JobKind] = [
+        "e2e": .e2e, "playwright": .e2e, "cypress": .e2e,
+        "test": .test, "tests": .test, "spec": .test, "jest": .test, "vitest": .test, "pytest": .test, "uat": .test,
+        "typecheck": .typecheck, "tsc": .typecheck,
+        "lint": .lint, "eslint": .lint, "format": .lint, "prettier": .lint,
+        "build": .build, "compile": .build, "install": .install,
+    ]
+    /// Which word of a name wins.
+    private static let namedOrder: [JobKind] = [.e2e, .test, .typecheck, .lint, .build, .install]
+
+    /// Every name of an e2e run has a `2` or a `y`: most arguments need no closer look.
+    private static func mayNameE2E(_ word: Substring) -> Bool {
+        for byte in word.utf8 where byte == 0x32 || byte == 0x79 || byte == 0x59 { return true }
+        return false
     }
 
     /// The kind a script name or file name suggests.
     static func named(_ name: String) -> JobKind? {
-        let words = Set(name.lowercased().split { !($0.isLetter || $0.isNumber) }.map(String.init))
-        func has(_ any: String...) -> Bool { any.contains(where: words.contains) }
-        if has("e2e", "playwright", "cypress") { return .e2e }
-        if has("test", "tests", "spec", "jest", "vitest", "pytest", "uat") { return .test }
-        if has("typecheck", "tsc") || (words.contains("type") && words.contains("check")) { return .typecheck }
-        if has("lint", "eslint", "format", "prettier") { return .lint }
-        if has("build", "compile") { return .build }
-        if has("install") { return .install }
-        return nil
+        var best = namedOrder.count
+        var type = false, check = false
+        func word(_ bytes: Substring.UTF8View) {
+            guard bytes.count >= 3, bytes.count <= 10 else { return }
+            let word = String(Substring(bytes))
+            if let kind = meanings[word], let order = namedOrder.firstIndex(of: kind) { best = min(best, order) }
+            if word == "type" { type = true } else if word == "check" { check = true }
+        }
+        let bytes = name.lowercased()[...].utf8
+        var start: String.Index?
+        var i = bytes.startIndex
+        for byte in bytes {
+            // letters and digits; everything beyond ASCII counts as a letter
+            let inside = byte >= 0x61 && byte <= 0x7A || byte >= 0x30 && byte <= 0x39 || byte >= 0x80
+            if inside { if start == nil { start = i } } else if let from = start { word(bytes[from..<i]); start = nil }
+            i = bytes.index(after: i)
+        }
+        if let from = start { word(bytes[from...]) }
+        if type && check { best = min(best, 2) }
+        return best < namedOrder.count ? namedOrder[best] : nil
     }
 
     /// What the program `tool` does with `arguments`, when the two say so.
@@ -163,7 +207,7 @@ public enum JobKind: String, CaseIterable {
         case "run", "run-script":
             return packageCommand(tool, after)
         case "workspace" where tool == "yarn" && after.count > 1: return packageCommand(tool, after.dropFirst())
-        case "test", "t": return Reading(explicit: named(arguments.joined(separator: " ")) == .e2e ? .e2e : .test)
+        case "test", "t": return Reading(explicit: arguments.contains(where: mayNameE2E) && named(arguments.joined(separator: " ")) == .e2e ? .e2e : .test)
         default:
             if let kind = named(sub) { return Reading(explicit: kind) }
             // a package's own tool run without `exec`
@@ -237,6 +281,7 @@ public enum JobKind: String, CaseIterable {
         while let word = rest.first {
             if isAssignment(word) { rest = rest.dropFirst(); continue }
             let tool = base(word)
+            if packageManagers.contains(tool) { break }
             if tool == "fnm" && rest.dropFirst().first == "exec" {
                 rest = rest.dropFirst(2).drop { $0.hasPrefix("-") }
             } else if tool == "timeout" || tool == "gtimeout" {
@@ -266,7 +311,7 @@ public enum JobKind: String, CaseIterable {
         var tool = base(word)
         let arguments = rest.dropFirst()
         var out: Reading
-        if ["npm", "pnpm", "yarn", "bun"].contains(tool) {
+        if packageManagers.contains(tool) {
             out = tool == "bun" && arguments.first == "test" ? Reading(explicit: .test) : packageCommand(tool, arguments)
         } else if tool == "node" || tool == "tsx" || tool == "ts-node" {
             out = javaScript(arguments)
@@ -292,6 +337,7 @@ public enum JobKind: String, CaseIterable {
         var explicit: [JobKind] = [], hints: [JobKind] = []
         var script = false
         let all = parts(command)
+        if all.count == 1 { return reading(part: all[0]) }
         for words in all {
             let r = reading(part: words)
             if let kind = r.explicit { explicit.append(kind) }
