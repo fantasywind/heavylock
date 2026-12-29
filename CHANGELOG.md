@@ -1,15 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-29
 
 ### Added
 
 - Job kinds (`test`, `e2e`, `typecheck`, `lint`, `build`, `install`, `script`, `other`): `kind` on every job, `heavy history --kind`, and `kind <kind> <regex>` lines in the rules file. The sampler looks at what scripts start; only the kind is recorded (new column `tasks.kind_cpu`, older versions ignore it). Run `heavy daemon restart` after updating.
 - `heavy stats` ranges add `kinds`, `projects_kinds`, per-lane `segments`, `segment_seconds` and `segment_jobs`.
-
-### Changed
-
-- The JSON of `stats`, `history` and `show` is written faster; long ranges answer in less time than before.
 
 ## 0.6.2 — 2026-12-27
 

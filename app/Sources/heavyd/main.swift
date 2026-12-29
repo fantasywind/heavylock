@@ -11,7 +11,7 @@ import Foundation
 import HeavyCore
 import HeavyIPC
 
-let heavydVersion = "0.6.2"
+let heavydVersion = "0.7.0"
 let args = CommandLine.arguments
 // first of all: a query builds no sampler, takes no lock and opens no socket
 if args.count > 1 && args[1] == "query" {
