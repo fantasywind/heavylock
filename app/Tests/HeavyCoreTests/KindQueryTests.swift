@@ -60,6 +60,16 @@ final class KindQueryTests: XCTestCase {
         XCTAssertEqual(segments[0]["from"] as? Double, Double(Int(QueryScenario.now - 3_000)))
     }
 
+    func testACardHidesATokenLongerThanItReads() throws {
+        let s = try QueryScenario(history: false)
+        defer { s.remove() }
+        let token = "abc123def" + String(repeating: "0", count: 300)
+        s.job(1, ago: 3_000, run: 100, project: "sample-shop", cmd: "git clone https://\(token)@example.com/a/b")
+        let answer = s.run("stats", "--json", "--range", "24h")
+        XCTAssertEqual(answer.status, 0)
+        XCTAssertFalse(answer.output.contains("abc123def"))
+    }
+
     func testADatabaseWithoutTheNewColumnIsRead() throws {
         let s = try QueryScenario()
         defer { s.remove() }

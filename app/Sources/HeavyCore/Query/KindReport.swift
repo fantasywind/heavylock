@@ -226,8 +226,14 @@ struct KindReport {
             : row.run ?? row.ended.map { Query.whole(max($0 - row.started, 0)) }
         let measured = (run ?? 5) >= 5 && row.samples > 0
         // a command can be a whole program: the card shows its start, redacted as a text that was cut
-        let start = String(row.cmd.prefix(cardReadLimit))
-        let cut = start.utf8.count < row.cmd.utf8.count || !running && row.samples == 0 && row.cmd.utf8.count >= Job.logCut
+        var start = String(row.cmd.prefix(cardReadLimit))
+        let shortened = start.utf8.count < row.cmd.utf8.count
+        // an address cut before its `@` or `/`: what is left may be a token
+        if shortened, let scheme = start.range(of: "://", options: .backwards),
+           !start[scheme.upperBound...].contains(where: { "/@\"'".contains($0) || $0.isWhitespace }) {
+            start = start[..<scheme.upperBound] + Redactor.mark
+        }
+        let cut = shortened || !running && row.samples == 0 && row.cmd.utf8.count >= Job.logCut
         let safe = row.cmd.isEmpty ? nil : Redactor.redact(start.replacingOccurrences(of: "\n", with: " "), cut: cut)
         let result: String? = running ? nil : stopped ? "stopped" : Job.result(row.rc)
         let project = row.project.isEmpty ? nil : ProjectLabel.split(row.project)
