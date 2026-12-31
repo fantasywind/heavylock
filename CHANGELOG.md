@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `heavy config --json` lists in `env_overrides` the settings that come from `HEAVY_<KEY>` variables.
+
 ### Changed
 
 - Queued jobs apply a changed config file, so `heavy config set MAX <n>` also reaches jobs that are already waiting. Running jobs are not touched. Jobs still waiting under an earlier version keep the values they started with.

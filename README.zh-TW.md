@@ -194,7 +194,7 @@ exclude pnpm[[:space:]]+test:smoke
 - `heavy stats --json --range now|1h|24h|7d|30d`、`heavy history --json [options]`、`heavy show --json <key>`：跑了什麼、為誰跑、等了多久、用了多少資源。需要 `heavyd` 0.4.0 以上，錯誤也以 JSON 回應；每種回應的範例在 `app/Tests/Fixtures/cli/`。`--bucket <秒>` 讓單一範圍的序列與 lanes 使用較窄的格寬：`1h` 為 `5`、`24h` 為 `60`、`7d` 為 `600`；其他值一律不接受，不帶此參數時回應與原本相同。取樣間隔約 5 秒，因此 5 秒格在取樣進行中也可能出現 `null`。要執行本身就叫 `stats`、`history`、`show` 的程式，請寫 `heavy -- stats`。`30d` 以每小時一格回應；除負載、記憶體與排隊外，序列另含 `swap_used`、`disk_free`（位元組）與 `thermal_max`（0–3）；`heavyd` 取樣期間，`machine.cores_busy` 列出各核心的忙碌比例與效能分級。
   - `history` 的篩選：`--from`／`--to`（與時段重疊的工作）、`--started-from`／`--started-to`（在時段內開始的工作，不含結束點）、`--search`、`--project`、`--session`、`--result ok|failed|interrupted|stopped|unknown|running`、`--min-run <秒>` 與 `--min-wait <秒>`，以及 `--kind`（見「工作分類」，可用逗號指定多個）。
   - `heavy history --json --summary --range 24h|7d|30d` 只回統計、不列清單：`buckets` 依結果記每小時（`24h`）或每日的工作數，另有 `totals`、等待時間中位數、核心小時與該範圍內的專案。上面的篩選同樣適用；工作算在開始的那一格。
-- `heavy config --json`、`heavy config set <KEY> <value>`：讀寫上面的設定。
+- `heavy config --json`、`heavy config set <KEY> <value>`：讀寫上面的設定。JSON 的 `env_overrides` 列出值來自呼叫端 `HEAVY_<KEY>` 環境變數的 key。
 - `heavy bump <pid>`：把排隊中的工作移到佇列最前面。`heavy cancel <pid>`：移除排隊中的工作並結束等待它的 `heavy`。
 
 其他指令：`heavy status [--json]`、`heavy classify "<指令>"`、`heavy version`。

@@ -1216,7 +1216,15 @@ config_json() {
     esac
     if [[ "$v" =~ ^[0-9]+$ ]]; then printf ',"%s":%s' "$k" "$v"; else printf ',"%s":"%s"' "$k" "$(json_escape "$v")"; fi
   done
-  printf '}\n'
+  # keys whose value here comes from HEAVY_<KEY> in the caller's environment, not from the file
+  printf ',"env_overrides":['
+  for k in $CONFIG_KEYS; do
+    v="HEAVY_$k"
+    [[ -n "${!v:-}" ]] || continue
+    (( first )) || printf ','; first=0
+    printf '"%s"' "$k"
+  done
+  printf ']}\n'
 }
 
 config_set() {

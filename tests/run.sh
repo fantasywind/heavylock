@@ -332,6 +332,8 @@ fresh badstart; waiting_env
 printf 'MAX=0\nPOLL=abc\nMIN_FREE_PCT=\n' >"$HEAVY_CONFIG"
 out="$("$HEAVY" config 2>&1)"
 check "unusable values start from the defaults" '[[ "$out" != *"MAX            0"* && "$out" == *"POLL           1"* && "$out" == *"MIN_FREE_PCT   25"* ]]' "$out"
+out="$("$HEAVY" config --json)"
+check "config --json lists what the environment overrides" '[[ "$out" == *"\"env_overrides\":[\"RESERVE_CORES\",\"WARM_CORES\"]"* ]] && printf "%s" "$out" | JSONV' "$out"
 
 echo "stuck holder"
 # The machine is "busy" (HEAVY_TEST_BUSY=999), so only the MIN guarantee can admit a waiter. Thresholds are a couple
