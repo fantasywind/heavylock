@@ -36,6 +36,7 @@ fresh() {
   unset HEAVY_TEST_BUSY HEAVY_MAX HEAVY_MIN HEAVY_RESERVE_CORES HEAVY_WARM_SECS HEAVY_WARM_CORES HEAVY_AGENT_MODE HEAVY_STUCK_SECS HEAVY_STUCK_POLL HEAVY_TEST_SKEW
   : >"$HEAVY_CONFIG"
 }
+waitfor() { local i=0; while ! eval "$1"; do i=$((i + 1)); (( i > ${2:-100} )) && return 1; sleep 0.1; done; return 0; }
 starts() { grep -c $'\tstart' "$HEAVY_HOME/heavy.log" 2>/dev/null || echo 0; }
 
 echo "gate"
@@ -59,14 +60,16 @@ check "admits a burst back to back when there is room" '[[ $(starts) == 4 ]]' "s
 wait
 
 fresh warm
-# limit = NCPU - RESERVE = 2 cores; each warming job reserves 1 -> two admitted, the rest wait for warm-up to end
-export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_WARM_CORES=1 HEAVY_WARM_SECS=4 HEAVY_RESERVE_CORES=$((NCPU - 2)) HEAVY_TEST_PRESSURE=1 HEAVY_TEST_FREE=90
-for _ in 1 2 3 4; do "$HEAVY" sleep 6 & done
-sleep 2.5
+# limit = NCPU - RESERVE = 2 cores; each warming job reserves 1 -> MIN + 2 admitted, the fourth waits for warm-up to end
+export HEAVY_TEST_BUSY=0 HEAVY_MAX=8 HEAVY_WARM_CORES=1 HEAVY_WARM_SECS=8 HEAVY_RESERVE_CORES=$((NCPU - 2)) HEAVY_TEST_PRESSURE=1 HEAVY_TEST_FREE=90
+for _ in 1 2 3 4; do "$HEAVY" sleep 12 & done
+# one job goes in per poll, so the third needs about three seconds; the first is warm after eight
+waitfor '[[ $(starts) == 3 ]]' 45
+sleep 1.5   # more than one poll: room for the fourth to slip in
 n1=$(starts)
-sleep 3.5
+waitfor '[[ $(starts) == 4 ]]' 60
 n2=$(starts)
-check "warm-up reservation holds back further admissions" '[[ $n1 == 3 && $n2 == 4 ]]' "after 2.5s=$n1 (want 3: MIN + 2 reserved), after 6s=$n2"
+check "warm-up reservation holds back further admissions" '[[ $n1 == 3 && $n2 == 4 ]]' "while warming=$n1 (want 3: MIN + 2 reserved), after warm-up=$n2"
 wait
 
 fresh max
@@ -339,7 +342,6 @@ echo "stuck holder"
 # The machine is "busy" (HEAVY_TEST_BUSY=999), so only the MIN guarantee can admit a waiter. Thresholds are a couple
 # of real seconds; waits poll for a condition with an upper bound instead of sleeping a fixed time. Sleep and clock
 # jumps are imitated with HEAVY_TEST_SKEW. Notifications go to $HEAVY_HOME/notifications.test, never to macOS.
-waitfor() { local i=0; while ! eval "$1"; do i=$((i + 1)); (( i > ${2:-100} )) && return 1; sleep 0.1; done; return 0; }
 stuck_env() { export HEAVY_TEST_BUSY=${1:-999} HEAVY_MAX=${2:-8} HEAVY_MIN=1 HEAVY_STUCK_SECS=${3:-2} HEAVY_STUCK_POLL=${4:-1}; }
 stuck_unset() { unset HEAVY_STUCK_SECS HEAVY_STUCK_POLL HEAVY_MIN HEAVY_MAX HEAVY_TEST_BUSY HEAVY_TEST_SKEW; }
 
