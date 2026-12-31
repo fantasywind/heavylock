@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Queued jobs apply a changed config file, so `heavy config set MAX <n>` also reaches jobs that are already waiting. Running jobs are not touched. Jobs still waiting under an earlier version keep the values they started with.
+
+### Fixed
+
+- An unusable value in the config file (`MAX=0`, `MAX=abc`, `POLL=abc`) no longer stalls or breaks the queue; the default or the last usable value applies.
+
 ## 0.7.0 — 2026-12-29
 
 ### Added

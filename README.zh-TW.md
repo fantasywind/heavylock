@@ -164,6 +164,13 @@ exclude pnpm[[:space:]]+test:smoke
 
 `~/.config/heavylock/config` 每行一個 `KEY=VALUE`，環境變數 `HEAVY_<KEY>` 會蓋過檔案裡的值。用 `heavy config` 可以看到實際生效的設定。
 
+排隊中的工作會在 `POLL` 秒內套用改過的設定（`MIN`、`MAX`、`RESERVE_CORES`、`MIN_FREE_PCT`、`WARM_SECS`、`WARM_CORES`、`POLL`、`STUCK_SECS`、`NOTIFY`）：
+
+- 調高 `MAX` 後，佇列最前面的工作即可放行（其他放行條件照舊）。調低不會影響執行中的工作；排隊者等執行數低於新的 `MAX` 才放行。
+- 設定檔不存在、是空的、讀不到或沒有任何 `KEY=VALUE` 行時，什麼都不改。值無法使用的設定（`MAX=0`、`MAX=abc`）沿用上一次可用的值；此時才啟動的工作用預設值。只刪掉某一行，該設定回到預設值。
+- 各工作自己的 `HEAVY_<KEY>` 環境變數仍然優先。
+- 佇列先到先服務，只有最前面的工作依它自己的設定決定能否放行。以 heavy 0.7.0 以前版本排隊中的工作沿用啟動時的值：調低 `MAX` 後，它仍可能放行到舊上限；調高後，它會讓整個佇列等到舊上限有空位。用 `heavy cancel <pid>` 取消後重新執行指令即套用新設定。
+
 | Key | 預設 | 說明 |
 |---|---|---|
 | `MAX` | 核心數的一半，2–8 | 最多同時執行幾個 |

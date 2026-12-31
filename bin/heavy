@@ -60,19 +60,34 @@ fi
 HEAVY_CONFIG_FROM_ENV="${HEAVY_CONFIG:-}"   # only an explicit HEAVY_CONFIG is handed on to heavyd
 HEAVY_CONFIG="${HEAVY_CONFIG:-$HOME/.config/heavylock/config}"
 
-# config file: KEY=VALUE lines (keys as below, without the HEAVY_ prefix), read once;
-# the environment (HEAVY_<KEY>) wins over the file
-CFG_KEYS=" "
-if [[ -f "$HEAVY_CONFIG" ]]; then
-  while IFS= read -r line || [[ -n "$line" ]]; do
+# config file: KEY=VALUE lines (keys as below, without the HEAVY_ prefix); the environment (HEAVY_<KEY>) wins
+# over the file. Read at start, and again by a queued job whenever the file's text has changed (reload_config).
+# No forks in here: a waiter runs it on every poll.
+read_config_text() {   # sets CFG_TEXT; fails when there is no file, or it cannot be read, or it is empty
+  CFG_TEXT=""
+  [[ -f "$HEAVY_CONFIG" ]] || return 1
+  IFS= read -r -d '' CFG_TEXT 2>/dev/null <"$HEAVY_CONFIG"
+  [[ -n "$CFG_TEXT" ]]
+}
+# sets CFG_<KEY>, CFG_KEYS (keys with a value) and CFG_BAD (lines that name a key but give it none)
+parse_config() {
+  local rest="$1" line v
+  CFG_KEYS=" "; CFG_BAD=" "
+  while [[ -n "$rest" ]]; do
+    line="${rest%%$'\n'*}"
+    if [[ "$rest" == *$'\n'* ]]; then rest="${rest#*$'\n'}"; else rest=""; fi
     line="${line%%#*}"
     if [[ "$line" =~ ^[[:space:]]*([A-Z_]+)[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]]; then
       v="${BASH_REMATCH[2]}"; v="${v%\"}"; v="${v#\"}"
-      eval "CFG_${BASH_REMATCH[1]}=\"\${v/#\~/\$HOME}\""
+      printf -v "CFG_${BASH_REMATCH[1]}" '%s' "${v/#\~/$HOME}"
       CFG_KEYS="$CFG_KEYS${BASH_REMATCH[1]} "
+    elif [[ "$line" =~ ^[[:space:]]*([A-Z_]+) ]]; then
+      CFG_BAD="$CFG_BAD${BASH_REMATCH[1]} "
     fi
-  done <"$HEAVY_CONFIG"
-fi
+  done
+}
+read_config_text
+parse_config "$CFG_TEXT"
 cfg() {
   local env="HEAVY_$1" file="CFG_$1"
   if [[ -n "${!env:-}" ]]; then echo "${!env}"; elif [[ "$CFG_KEYS" == *" $1 "* ]]; then echo "${!file}"; else echo "$2"; fi
@@ -90,18 +105,53 @@ AWAKE="$STATE/awake"   # awake-time bookkeeping per running job, see holder_awak
 STOPPED="$STATE/stopped"   # "<pid>-<start epoch>": the job was stopped with `heavy stop`; kept as long as the history
 SNOOZE="$STATE/snooze"   # "<pid>-<start epoch>" holds the epoch until which the job is not reported as stuck
 
+# One gate setting: the environment as it is, else the value in the file, else the default. A value in the file
+# that is not usable never reaches the gate: the setting keeps what it had, or starts from the default.
+set_gate() {   # <variable> <KEY> <default> <pattern a value in the file must match>
+  local env="HEAVY_$2" file="CFG_$2" v
+  if [[ -n "${!env:-}" ]]; then printf -v "$1" '%s' "${!env}"; return; fi
+  if [[ "$CFG_KEYS" == *" $2 "* ]]; then
+    v="${!file}"
+    if [[ "$v" =~ $4 ]]; then
+      if [[ "$v" =~ ^[0-9]+$ ]]; then v=$((10#$v)); fi   # 10#: "0100" is 100, not octal
+      printf -v "$1" '%s' "$v"; return
+    fi
+  elif [[ "$CFG_BAD" != *" $2 "* ]]; then
+    printf -v "$1" '%s' "$3"; return
+  fi
+  [[ -n "$GATE_LOADED" ]] || printf -v "$1" '%s' "$3"
+}
+
+GATE_LOADED=""
+apply_gate_config() {
+  local uint='^[0-9]{1,9}$' posint='^0*[1-9][0-9]{0,8}$'
+  set_gate MIN MIN 1 "$uint"
+  set_gate MAX MAX $(( NCPU / 2 > 8 ? 8 : (NCPU / 2 < 2 ? 2 : NCPU / 2) )) "$posint"
+  set_gate RESERVE RESERVE_CORES $(( (NCPU + 4) / 5 )) '^-?[0-9]{1,9}$'
+  set_gate MIN_FREE MIN_FREE_PCT 25 "$uint"
+  set_gate WARM_SECS WARM_SECS 10 "$uint"
+  set_gate WARM_CORES WARM_CORES 2 "$uint"
+  set_gate POLL POLL 1 '^([0-9]*[1-9][0-9]*(\.[0-9]*)?|[0-9]*\.[0-9]*[1-9][0-9]*)$'
+  set_gate STUCK_SECS STUCK_SECS 7200 "$uint"
+  if [[ "$STUCK_SECS" =~ ^[0-9]{1,9}$ ]]; then STUCK_SECS=$((10#$STUCK_SECS)); else STUCK_SECS=7200; fi   # from the environment
+  GATE_LOADED=1
+}
+
+# For a queued job: applies a changed config file. A file that is gone, empty, unreadable or without a single
+# setting changes nothing.
+reload_config() {
+  local seen="$CFG_TEXT" keys="$CFG_KEYS" bad="$CFG_BAD"
+  if ! read_config_text; then CFG_TEXT="$seen"; return 0; fi
+  [[ "$CFG_TEXT" != "$seen" ]] || return 0
+  parse_config "$CFG_TEXT"
+  if [[ "$CFG_KEYS" == " " ]]; then CFG_KEYS="$keys"; CFG_BAD="$bad"; return 0; fi
+  apply_gate_config
+}
+
 # gate settings need the core count; hooks skip this
 load_gate_config() {
   NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
-  MIN="$(cfg MIN 1)"
-  MAX="$(cfg MAX $(( NCPU / 2 > 8 ? 8 : (NCPU / 2 < 2 ? 2 : NCPU / 2) )))"
-  RESERVE="$(cfg RESERVE_CORES $(( (NCPU + 4) / 5 )))"
-  MIN_FREE="$(cfg MIN_FREE_PCT 25)"
-  WARM_SECS="$(cfg WARM_SECS 10)"
-  WARM_CORES="$(cfg WARM_CORES 2)"
-  POLL="$(cfg POLL 1)"
-  STUCK_SECS="$(cfg STUCK_SECS 7200)"
-  if [[ "$STUCK_SECS" =~ ^[0-9]{1,9}$ ]]; then STUCK_SECS=$((10#$STUCK_SECS)); else STUCK_SECS=7200; fi   # 10#: "0100" is 100, not octal
+  apply_gate_config
   STUCK_POLL="${HEAVY_STUCK_POLL:-30}"
   [[ "$STUCK_POLL" =~ ^[0-9]{1,4}$ ]] && STUCK_POLL=$((10#$STUCK_POLL)) || STUCK_POLL=30
   (( STUCK_POLL >= 1 )) || STUCK_POLL=1
@@ -1493,6 +1543,7 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 while :; do
+  reload_config   # every waiter, not only the head: each keeps the last usable values it has seen
   if [[ "$(queue_head)" == "${ticket##*/}" ]]; then
     gate_state
     h="$G_HOLD"; young="$G_YOUNG"; busy="$G_BUSY"; free="$G_FREE"

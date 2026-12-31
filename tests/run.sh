@@ -271,6 +271,68 @@ out="$("$HEAVY" cancel "$b" 2>&1)"; rc=$?
 check "cancel refuses when the ticket start time does not match" 'kill -0 "$b" 2>/dev/null && [[ $rc == 1 ]]' "rc=$rc out=$out"
 kill -TERM "$b" 2>/dev/null; wait "$b" 2>/dev/null; wait "$a" 2>/dev/null
 
+echo "queued jobs follow the config file"
+# the default MAX is at least 2, so a queue that stays at one running job did not fall back to it
+waiting_env() { export HEAVY_TEST_BUSY=0 HEAVY_WARM_CORES=0 HEAVY_RESERVE_CORES=0 HEAVY_TEST_PRESSURE=1 HEAVY_TEST_FREE=90; }
+
+fresh raise; waiting_env
+echo "MAX=1" >"$HEAVY_CONFIG"
+"$HEAVY" sleep 30 & a=$!
+sleep 1
+"$HEAVY" sleep 30 & b=$!
+sleep 2
+before=$(starts)
+"$HEAVY" config set MAX 2 >/dev/null
+sleep 2.5
+check "raising MAX admits a job that is already queued" '[[ $before == 1 && $(starts) == 2 ]]' "before=$before after=$(starts)"
+"$HEAVY" true & c=$!
+sleep 1.5
+"$HEAVY" config set MAX 1 >/dev/null
+kill -TERM "$a"; wait "$a" 2>/dev/null
+sleep 2.5
+check "lowering MAX leaves running jobs alone and holds the queue" '[[ $(starts) == 2 ]] && kill -0 "$b" 2>/dev/null' "started=$(starts)"
+kill -TERM "$b"; wait "$b" 2>/dev/null
+wait "$c"; rc=$?
+check "the queued job starts once running jobs are below the new MAX" '[[ $rc == 0 && $(starts) == 3 ]]' "rc=$rc started=$(starts)"
+
+fresh broken; waiting_env
+echo "MAX=1" >"$HEAVY_CONFIG"
+"$HEAVY" sleep 40 & a=$!
+sleep 1
+"$HEAVY" sleep 40 2>"$TMP/broken.err" & b=$!
+sleep 2
+for text in 'MAX=abc' 'MAX=0' 'MAX=' 'not a setting'; do
+  printf '%s\n' "$text" >"$HEAVY_CONFIG"
+  sleep 1.5
+  check "a queued job keeps its MAX when the file says '$text'" '[[ $(starts) == 1 ]]' "started=$(starts)"
+done
+: >"$HEAVY_CONFIG"; sleep 1.5
+mv "$HEAVY_CONFIG" "$HEAVY_CONFIG.away"; sleep 1.5
+check "a queued job keeps its MAX when the file is empty or gone" '[[ $(starts) == 1 ]]' "started=$(starts)"
+mkdir "$HEAVY_CONFIG"; sleep 1.5
+check "a queued job keeps its MAX when the file cannot be read" '[[ $(starts) == 1 && ! -s "$TMP/broken.err" ]]' "started=$(starts) $(head -c 200 "$TMP/broken.err")"
+rmdir "$HEAVY_CONFIG"
+echo "MAX=2" >"$HEAVY_CONFIG"
+sleep 2.5
+check "a queued job follows the file again once it is usable" '[[ $(starts) == 2 ]]' "started=$(starts)"
+kill -TERM "$a" "$b"; wait "$a" "$b" 2>/dev/null
+
+fresh envwins; waiting_env
+echo "MAX=4" >"$HEAVY_CONFIG"
+HEAVY_MAX=1 "$HEAVY" sleep 30 & a=$!
+sleep 1
+HEAVY_MAX=1 "$HEAVY" sleep 30 & b=$!
+sleep 1.5
+"$HEAVY" config set MAX 8 >/dev/null
+sleep 2.5
+check "HEAVY_MAX still wins over a changed file" '[[ $(starts) == 1 ]]' "started=$(starts)"
+kill -TERM "$a" "$b"; wait "$a" "$b" 2>/dev/null
+
+fresh badstart; waiting_env
+printf 'MAX=0\nPOLL=abc\nMIN_FREE_PCT=\n' >"$HEAVY_CONFIG"
+out="$("$HEAVY" config 2>&1)"
+check "unusable values start from the defaults" '[[ "$out" != *"MAX            0"* && "$out" == *"POLL           1"* && "$out" == *"MIN_FREE_PCT   25"* ]]' "$out"
+
 echo "stuck holder"
 # The machine is "busy" (HEAVY_TEST_BUSY=999), so only the MIN guarantee can admit a waiter. Thresholds are a couple
 # of real seconds; waits poll for a condition with an upper bound instead of sleeping a fixed time. Sleep and clock

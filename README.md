@@ -164,6 +164,13 @@ exclude pnpm[[:space:]]+test:smoke
 
 `~/.config/heavylock/config` holds one `KEY=VALUE` per line. A `HEAVY_<KEY>` environment variable overrides the file. `heavy config` prints the effective values.
 
+Queued jobs pick up a changed file within `POLL` seconds (`MIN`, `MAX`, `RESERVE_CORES`, `MIN_FREE_PCT`, `WARM_SECS`, `WARM_CORES`, `POLL`, `STUCK_SECS`, `NOTIFY`):
+
+- Raising `MAX` lets the head of the queue start, subject to the other admission rules. Lowering it never touches a running job; queued jobs wait until fewer than the new `MAX` are running.
+- A file that is missing, empty, unreadable or without any `KEY=VALUE` line changes nothing. A setting with an unusable value (`MAX=0`, `MAX=abc`) keeps its last usable value, or the default for a job that starts then. Deleting just one line returns that setting to its default.
+- A job's own `HEAVY_<KEY>` variables still win.
+- Order is first come, first served and only the head decides, by its own settings. A job still waiting under heavy 0.7.0 or earlier keeps the values it started with: after lowering `MAX` it can still start up to the old limit, and after raising it, it holds the queue until the old limit has room. `heavy cancel <pid>` and running the command again moves it to the new settings.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `MAX` | cores / 2, 2–8 | most jobs at once |
